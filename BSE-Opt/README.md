@@ -222,7 +222,7 @@ You only need to do this setup once per computer.
 | Python | 3.8 or newer (3.10–3.12 recommended) | Running the driver |
 | numpy | ≥ 1.20 | Everything |
 | scipy | ≥ 1.8 | The optimizers (COBYLA, SLSQP, …) and the `lhs-optimized`, `lhs-centered`, `sobol` and `halton` sampling methods |
-| pandas, scikit-learn ≥ 1.2 | *optional* | Training a predictive model with `train_surrogate.py` (`python -m pip install pandas scikit-learn`) |
+| pandas, scikit-learn ≥ 1.2 (and matplotlib for `--plots`) | *optional* | Training a predictive model with `train_surrogate.py` (`python -m pip install pandas scikit-learn matplotlib`) |
 | nlopt | *optional* | The `nlopt:<ALGO>` algorithms, such as the NLopt COBYLA used in the BSE paper |
 
 ### Step 1 – Install Python
@@ -573,6 +573,22 @@ same study can be combined by listing them all. It writes one `.bsemodel.json` f
 It prints the cross-validated R² of each variable (1.0 = perfect). Options: `--ensemble`, `--hidden 128,128,64`,
 `--alpha` (regularization), `--log auto|none|all` (log-transform wide-ranging positive variables such as As),
 `--cv-folds`, `--seed`. Training 3000 runs takes about half a minute.
+
+To see the training statistics as figures, add `--plots FOLDER` (needs `python -m pip install matplotlib`):
+
+```bash
+python BSE-Opt/train_surrogate.py study/runs.csv --out study/beam.bsemodel.json --plots study/model_plots
+```
+
+| Figure | Shows |
+|---|---|
+| `1_accuracy.png` | Cross-validated R² of every variable and the cost, and the feasibility AUC |
+| `2_predicted_vs_optimized.png` | Each run's cross-validated prediction against its optimized value, one panel per variable. Vertical stripes at a slider limit mean that the optimizer often stops at that limit, which the model blurs. |
+| `3_learning_curves.png` | Held-out R² against the number of training runs, with a rough projection to 5× the runs. A flat curve means more samples of the same kind will not help. |
+| `4_training_curves.png` | Training loss and early-stopping validation score of each ensemble network |
+| `5_feasibility.png` | Predicted feasibility against the Sample Parameter that best separates feasible and infeasible runs, and the ROC curve |
+
+The learning curve trains extra networks on subsets of the runs (about 40 s more for 3000 runs); `--no-learning-curve` skips it.
 
 **How accurate is it?** On a study with 3000 runs, x0, x3_1, As and x4 were predicted well (R² 0.5–0.8) and the
 cost very well (R² ≈ 0.9). Variables that hardly affect the cost, such as x3, are poorly predicted (R² ≈ 0): the

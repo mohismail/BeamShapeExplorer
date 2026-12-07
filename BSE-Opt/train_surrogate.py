@@ -20,6 +20,9 @@ Usage:
 
 Several result files can be combined (they must have the same columns). The bounds are read from the study's
 .meta.json next to the first CSV, if it exists, otherwise from the data. Requires numpy, pandas and scikit-learn.
+
+With --plots DIR it also saves training-statistics figures (accuracy, predicted vs optimized, learning curves,
+training curves, feasibility) as PNG files in DIR; this needs matplotlib.
 """
 
 from __future__ import annotations
@@ -168,7 +171,16 @@ def main(argv=None) -> int:
                     help="log-transform positive variables: auto = those spanning a factor of 20 or more (e.g. As)")
     ap.add_argument("--cv-folds", type=int, default=5, help="folds for the cross-validated accuracy report (0 = skip)")
     ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--plots", default=None, metavar="DIR",
+                    help="also save training-statistics figures (PNG) in this folder (needs matplotlib)")
+    ap.add_argument("--no-learning-curve", action="store_true",
+                    help="with --plots: skip the learning curve, which trains extra networks on subsets of the runs")
     args = ap.parse_args(argv)
+    if args.plots:
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        import importlib.util
+        if importlib.util.find_spec("matplotlib") is None:  # fail before the long training, not after
+            raise SystemExit("--plots needs matplotlib: python -m pip install matplotlib")
     warnings.filterwarnings("ignore")
     hidden = tuple(int(v) for v in args.hidden.split(",") if v.strip())
     t0 = time.time()
@@ -206,6 +218,7 @@ def main(argv=None) -> int:
 
     # ---- cross-validated accuracy (one network per fold, the same settings as the final ensemble members)
     cv = {}
+    Yhat = None
     if args.cv_folds >= 2:
         pred = np.zeros_like(Z)
         for k, (tr, te) in enumerate(KFold(args.cv_folds, shuffle=True, random_state=args.seed).split(As)):
@@ -224,10 +237,10 @@ def main(argv=None) -> int:
         print(f"  trained ensemble member {k + 1}/{args.ensemble}", flush=True)
 
     objective = None
+    cv_obj = None
     if "objective" in F and (F["objective"] > 0).all():
         yo = np.log(F["objective"].values.astype(float))
         omean, oscale = float(yo.mean()), float(yo.std() or 1.0)
-        cv_obj = None
         if args.cv_folds >= 2:
             po = np.zeros_like(yo)
             for k, (tr, te) in enumerate(KFold(args.cv_folds, shuffle=True, random_state=args.seed).split(As)):
@@ -238,10 +251,10 @@ def main(argv=None) -> int:
         objective = {"network": export_mlp(net), "log": True, "mean": omean, "scale": oscale, "cv_r2": cv_obj}
 
     feasibility = None
+    auc, pf = None, None
     yf = feasible[finite_params]
     if 0 < yf.sum() < len(yf):
         Af = (df_all[P].values.astype(float) - mean) / scale
-        auc = None
         if args.cv_folds >= 2:
             pf = np.zeros(len(yf))
             for k, (tr, te) in enumerate(KFold(args.cv_folds, shuffle=True, random_state=args.seed).split(Af)):
@@ -279,7 +292,47 @@ def main(argv=None) -> int:
     with open(out, "w", encoding="utf-8") as fh:
         json.dump(model, fh, separators=(",", ":"))
     print(f"Wrote {os.path.abspath(out)} ({os.path.getsize(out) / 1e6:.1f} MB) in {time.time() - t0:.0f} s")
+
+    if args.plots:
+        from surrogate_plots import make_plots
+        r2 = dict(cv)
+        if cv_obj is not None:
+            r2["cost (log)"] = cv_obj
+        stats = {
+            "n_runs": len(F), "names": xnames, "pnames": pnames, "r2": r2, "auc": auc,
+            "Y": F[X].values.astype(float), "Yhat": Yhat, "log_axes": list(tt.log), "nets": fitted, "patience": 30,
+            "feas_params": df_all[P].values.astype(float) if pf is not None else None,
+            "feas_labels": yf if pf is not None else None, "feas_prob": pf,
+        }
+        if not args.no_learning_curve and len(F) >= 100:
+            stats["learning"] = learning_curve(As, Z, tt, F[X].values.astype(float), xnames,
+                                               np.log(F["objective"].values) if objective else None, hidden, args.alpha, args.seed)
+        written = make_plots(args.plots, stats)
+        print(f"Saved {len(written)} figure(s) in {os.path.abspath(args.plots)}: " + ", ".join(written))
     return 0
+
+
+def learning_curve(As, Z, tt, Y, names, log_cost, hidden, alpha, seed, splits=2):
+    """Held-out R^2 for growing training subsets (a fixed 20% test set per split)."""
+    n = len(As)
+    n_test = max(20, n // 5)
+    pool = n - n_test
+    sizes = sorted(set(int(round(v)) for v in np.geomspace(min(150, pool // 8), pool, 6)))
+    curves = {k: np.zeros(len(sizes)) for k in names + (["cost"] if log_cost is not None else [])}
+    print(f"  learning curve: {len(sizes)} training sizes x {splits} split(s)", flush=True)
+    for s in range(splits):
+        idx = np.random.default_rng(seed + s).permutation(n)
+        te, rest = idx[:n_test], idx[n_test:]
+        for i, size in enumerate(sizes):
+            tr = rest[:size]
+            pred = tt.inverse(regressor(hidden, seed + 400 + s, alpha).fit(As[tr], Z[tr]).predict(As[te]).reshape(len(te), -1))
+            for j, name in enumerate(names):
+                curves[name][i] += r2_score(Y[te, j], pred[:, j]) / splits
+            if log_cost is not None:
+                m, sd = log_cost[tr].mean(), log_cost[tr].std() or 1.0
+                po = regressor(hidden, seed + 500 + s, alpha).fit(As[tr], (log_cost[tr] - m) / sd).predict(As[te]) * sd + m
+                curves["cost"][i] += r2_score(log_cost[te], po) / splits
+    return {"sizes": sizes, "curves": {k: v.tolist() for k, v in curves.items()}}
 
 
 if __name__ == "__main__":

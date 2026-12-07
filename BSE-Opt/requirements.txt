@@ -1,4 +1,4 @@
 numpy>=1.20
 scipy>=1.8
 # optional: nlopt
-# for train_surrogate.py (predictive model): pandas, scikit-learn>=1.2
+# for train_surrogate.py (predictive model): pandas, scikit-learn>=1.2; matplotlib for --plots
