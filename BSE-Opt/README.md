@@ -219,11 +219,16 @@ You only need to do this setup once per computer.
 
 | Package | Version | Needed for |
 |---|---|---|
-| Python | 3.8 or newer (3.10–3.12 recommended) | Running the driver |
+| Python | 3.9 or newer (3.10–3.12 recommended) | Running the scripts |
 | numpy | ≥ 1.20 | Everything |
 | scipy | ≥ 1.8 | The optimizers (COBYLA, SLSQP, …) and the `lhs-optimized`, `lhs-centered`, `sobol` and `halton` sampling methods |
-| pandas, scikit-learn ≥ 1.2 (and matplotlib for `--plots`) | *optional* | Training a predictive model with `train_surrogate.py` (`python -m pip install pandas scikit-learn matplotlib`) |
+| pandas | ≥ 1.3 | Reading the results in `train_surrogate.py` |
+| scikit-learn | ≥ 1.2 | Training the predictive model (`train_surrogate.py`) |
+| matplotlib | ≥ 3.5 | The training-statistics figures (`train_surrogate.py --plots`) |
 | nlopt | *optional* | The `nlopt:<ALGO>` algorithms, such as the NLopt COBYLA used in the BSE paper |
+
+All but nlopt are listed in `BSE-Opt/requirements.txt` and installed in step 4. If you only run optimization
+studies and never train a predictive model, numpy and scipy are enough.
 
 ### Step 1 – Install Python
 
@@ -296,6 +301,7 @@ python -m pip install --upgrade pip
 python -m pip install -r BSE-Opt/requirements.txt
 ```
 
+This installs numpy, scipy, pandas, scikit-learn and matplotlib (a few hundred MB in total).
 Optionally, add NLopt:
 
 ```powershell
@@ -305,11 +311,13 @@ python -m pip install nlopt
 ### Step 5 – Check the installation
 
 ```powershell
-python -c "import numpy, scipy; print('numpy', numpy.__version__, '| scipy', scipy.__version__)"
+python -c "import numpy, scipy, pandas, sklearn, matplotlib; print('numpy', numpy.__version__, '| scipy', scipy.__version__, '| pandas', pandas.__version__, '| scikit-learn', sklearn.__version__, '| matplotlib', matplotlib.__version__)"
 python BSE-Opt/bse_optimization_sampler.py --list-sampling
+python BSE-Opt/train_surrogate.py --help
 ```
 
-The first command prints the package versions, and the second lists the sampling methods. To
+The first command prints the package versions, the second lists the sampling methods, and the third
+shows the predictive-model options. To
 test the full workflow without Rhino, use the mock server described in
 [Testing without Rhino](#6-testing-without-rhino).
 
@@ -318,7 +326,7 @@ test the full workflow without Rhino, use the mock server described in
 If you already use Anaconda or Miniconda, you can use a conda environment instead of steps 3–4:
 
 ```bash
-conda create -n bse python=3.11 numpy scipy
+conda create -n bse python=3.11 numpy scipy pandas scikit-learn matplotlib
 conda activate bse
 ```
 
@@ -333,7 +341,8 @@ conda install -c conda-forge nlopt
 | Problem | Fix |
 |---|---|
 | `python` or `py` is not recognized, or it opens the Microsoft Store | Python is not on PATH. Re-run the installer, choose *Modify*, and tick *Add Python to environment variables*. Alternatively, turn off the `python.exe` entries under Windows *Settings → Apps → Advanced app settings → App execution aliases*. |
-| `ModuleNotFoundError: No module named 'numpy'` (or `scipy`) | The virtual environment is not active in this terminal. Activate it (step 3) and try again. |
+| `ModuleNotFoundError: No module named 'numpy'` (or `scipy`, `pandas`, `sklearn`, `matplotlib`) | The virtual environment is not active in this terminal, or the packages were installed before they were added to `requirements.txt`. Activate it (step 3) and run step 4 again. |
+| `--plots needs matplotlib` | Run step 4 again with the environment active, or `python -m pip install matplotlib`. |
 | `Sampling method '…' needs scipy >= 1.8` or `unexpected keyword argument 'optimization'` | scipy is too old. Run `python -m pip install --upgrade scipy`. |
 | `pip install nlopt` fails | No prebuilt NLopt package exists for your Python version. Use the conda-forge package, or use the SciPy algorithms (the default COBYLA needs no extra packages). |
 | `Could not connect to Grasshopper at 127.0.0.1:8765` | In Grasshopper, set the component's **Listen** input to True and check that its **Port** matches `--port`. The connection stays on your own computer, so the firewall should not need changes. |
