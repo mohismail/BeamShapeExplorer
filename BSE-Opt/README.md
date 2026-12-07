@@ -222,6 +222,7 @@ You only need to do this setup once per computer.
 | Python | 3.8 or newer (3.10–3.12 recommended) | Running the driver |
 | numpy | ≥ 1.20 | Everything |
 | scipy | ≥ 1.8 | The optimizers (COBYLA, SLSQP, …) and the `lhs-optimized`, `lhs-centered`, `sobol` and `halton` sampling methods |
+| pandas, scikit-learn ≥ 1.2 | *optional* | Training a predictive model with `train_surrogate.py` (`python -m pip install pandas scikit-learn`) |
 | nlopt | *optional* | The `nlopt:<ALGO>` algorithms, such as the NLopt COBYLA used in the BSE paper |
 
 ### Step 1 – Install Python
@@ -310,7 +311,7 @@ python BSE-Opt/bse_optimization_sampler.py --list-sampling
 
 The first command prints the package versions, and the second lists the sampling methods. To
 test the full workflow without Rhino, use the mock server described in
-[Testing without Rhino](#5-testing-without-rhino).
+[Testing without Rhino](#6-testing-without-rhino).
 
 ### Alternative: conda
 
@@ -546,7 +547,66 @@ the completed runs. It also writes `runs.meta.json` next to the CSV with the bou
 constraint types/limits, settings and the plan that was run, which you can reuse when you fit a
 surrogate model.
 
-## 5. Testing without Rhino
+## 5. Predictive model (surrogate)
+
+The optimization results can train a **predictive model** that gives the optimized geometry for any
+combination of Sample Parameters almost instantly, as in the surrogate-model workflow of the BSE paper.
+There are two steps: train the model in Python, then use it in Grasshopper with the **Predictive Model**
+component (*Beam Shape Explorer → Optimization*).
+
+### Step 1 – Train the model
+
+```bash
+python BSE-Opt/train_surrogate.py study/runs.csv --out study/beam.bsemodel.json
+```
+
+The script uses the feasible runs (`feasible = 1`, without Grasshopper errors). Several result files from the
+same study can be combined by listing them all. It writes one `.bsemodel.json` file containing:
+
+* an **ensemble** of neural networks (default 5) that predict all the variables from the Sample Parameters. The
+  spread of the ensemble is reported as the uncertainty of each prediction.
+* a network for the **total cost** (trained on log cost)
+* a **feasibility** network, trained on all runs, giving the probability that a feasible design exists
+* the scaling, the variable bounds (from the study's `runs.meta.json` if it is next to the CSV, otherwise from the
+  data), the training range of each parameter, and the **cross-validated accuracy** of every output
+
+It prints the cross-validated R² of each variable (1.0 = perfect). Options: `--ensemble`, `--hidden 128,128,64`,
+`--alpha` (regularization), `--log auto|none|all` (log-transform wide-ranging positive variables such as As),
+`--cv-folds`, `--seed`. Training 3000 runs takes about half a minute.
+
+**How accurate is it?** On a study with 3000 runs, x0, x3_1, As and x4 were predicted well (R² 0.5–0.8) and the
+cost very well (R² ≈ 0.9). Variables that hardly affect the cost, such as x3, are poorly predicted (R² ≈ 0): the
+optimum is flat in that direction, so the optimizer stops wherever it happens to be and the training data
+itself is noisy. To improve those, give each parameter sample several start points in the sampling plan and keep the
+best result, or add a small second objective that makes the optimum unique.
+
+### Step 2 – Use it in Grasshopper
+
+| Input | Meaning |
+|---|---|
+| **Model File** | The `.bsemodel.json` file. A relative path is resolved from the folder of the `.gh` file. |
+| **Sample Parameters (P)** | The parameter values, in the order shown by the **Parameter Names** output (the same order as the study's Sample Parameters) |
+| **Variable Sliders (V)** *(optional)* | The definition's variable sliders, i.e. the Optimization Sampler's Variables |
+| **Apply** | A Button: sets the Variable Sliders to the prediction (clamped to each slider's Min/Max). Sliders are matched by name when their names match the model's variables, otherwise in wire order. |
+
+| Output | Meaning |
+|---|---|
+| **Variables**, **Variable Names** | The predicted optimized variables |
+| **Uncertainty** | The ensemble's spread for each variable, in the variable's units |
+| **Feasibility** | Probability (0–1) that a feasible design exists; the component warns below 0.5 |
+| **Predicted Cost** | The predicted optimized objective |
+| **Status** | Model information, accuracy and warnings, e.g. when a parameter is outside the training range (extrapolation) |
+
+The model is evaluated inside the component, so Rhino needs no Python or extra libraries. A prediction takes well
+under a millisecond, so it follows the sliders live. Typical uses:
+
+* **Explore designs in real time:** connect the parameter sliders to P, and the Variables output (or Apply) to the geometry.
+* **Warm-start an optimization:** press Apply, then run the Optimization Sampler from there with a small
+  `--maxiter`. The prediction is usually close to the optimum, so far fewer evaluations are needed.
+* **Check the model:** make a sampling plan of new parameter samples, put the model's predictions in its `x0:`
+  columns, and run it to see how close the predicted designs are to the optimized ones.
+
+## 6. Testing without Rhino
 
 `mock_gh_server.py` speaks the same protocol for a toy shaped beam (5 depth variables; span and
 load parameters; flexural utilization `<= 1` and end-depth `>=` constraints):
@@ -574,7 +634,7 @@ python BSE-Opt/sampling_plan.py --port 8765 --samples 10 --out mock_plan.csv
 python BSE-Opt/bse_optimization_sampler.py --port 8765 --plan mock_plan.csv --out mock_runs.csv
 ```
 
-## 6. Protocol (for custom drivers)
+## 7. Protocol (for custom drivers)
 
 Each request is one JSON object per line, sent to `127.0.0.1:<Port>`, and each reply is one JSON
 object per line. Every reply has `"ok": true|false`; a failed request also has `"error"`.

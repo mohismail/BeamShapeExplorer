@@ -76,6 +76,8 @@
     <Compile Include="IGross.cs" />
     <Compile Include="Optimization\MiniJson.cs" />
     <Compile Include="Optimization\OptimizationSampler.cs" />
+    <Compile Include="Optimization\PredictiveModel.cs" />
+    <Compile Include="Optimization\PredictiveModelComponent.cs" />
     <Compile Include="Optimization\GhUtil.cs" />
     <Compile Include="Optimization\PlanSampling.cs" />
     <Compile Include="Optimization\SamplingPlan.cs" />
@@ -186,6 +188,9 @@
   </ItemGroup>
   <ItemGroup>
     <None Include="Resources\deflection.png" />
+  </ItemGroup>
+  <ItemGroup>
+    <None Include="Resources\predict.png" />
   </ItemGroup>
   <Import Project="$(MSBuildToolsPath)\Microsoft.CSharp.targets" />
   <!-- To modify your build process, add your task inside one of the targets below and uncomment it. 
