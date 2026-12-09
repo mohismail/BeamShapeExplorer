@@ -22,7 +22,8 @@ Several result files can be combined (they must have the same columns). The boun
 .meta.json next to the first CSV, if it exists, otherwise from the data. Requires numpy, pandas and scikit-learn.
 
 With --plots DIR it also saves training-statistics figures (accuracy, predicted vs optimized, learning curves,
-training curves, feasibility) as PNG files in DIR; this needs matplotlib.
+training curves, feasibility) and a diagram of the model's networks as PNG files in DIR; this needs matplotlib.
+A diagram of an existing model file can be drawn with: python BSE-Opt/surrogate_plots.py model.bsemodel.json
 """
 
 from __future__ import annotations
@@ -303,6 +304,7 @@ def main(argv=None) -> int:
             "Y": F[X].values.astype(float), "Yhat": Yhat, "log_axes": list(tt.log), "nets": fitted, "patience": 30,
             "feas_params": df_all[P].values.astype(float) if pf is not None else None,
             "feas_labels": yf if pf is not None else None, "feas_prob": pf,
+            "model": model,
         }
         if not args.no_learning_curve and len(F) >= 100:
             stats["learning"] = learning_curve(As, Z, tt, F[X].values.astype(float), xnames,

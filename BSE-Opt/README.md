@@ -596,8 +596,17 @@ python BSE-Opt/train_surrogate.py study/runs.csv --out study/beam.bsemodel.json 
 | `3_learning_curves.png` | Held-out R² against the number of training runs, with a rough projection to 5× the runs. A flat curve means more samples of the same kind will not help. |
 | `4_training_curves.png` | Training loss and early-stopping validation score of each ensemble network |
 | `5_feasibility.png` | Predicted feasibility against the Sample Parameter that best separates feasible and infeasible runs, and the ROC curve |
+| `6_model_diagram.png` | Diagram of the model: the variable network's layers (inputs with their training ranges, hidden layers, outputs with their bounds and R²), the ensemble, the connections of one network coloured by sign and weighted by size, and the cost and feasibility networks |
 
 The learning curve trains extra networks on subsets of the runs (about 40 s more for 3000 runs); `--no-learning-curve` skips it.
+
+To draw the diagram of an existing model file without retraining (`.png`, `.svg` or `.pdf`):
+
+```bash
+python BSE-Opt/surrogate_plots.py study/beam.bsemodel.json --out study/beam_diagram.png
+```
+
+`--note "text"` adds a line of your own to the diagram's subtitle.
 
 **How accurate is it?** On a study with 3000 runs, x0, x3_1, As and x4 were predicted well (R² 0.5–0.8) and the
 cost very well (R² ≈ 0.9). Variables that hardly affect the cost, such as x3, are poorly predicted (R² ≈ 0): the

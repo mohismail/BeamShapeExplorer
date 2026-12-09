@@ -7,6 +7,11 @@ Writes five PNG figures:
   3_learning_curves.png        held-out R^2 vs number of training runs, with a rough projection
   4_training_curves.png        training loss and early-stopping validation score of the ensemble networks
   5_feasibility.png            predicted feasibility vs the most telling parameter, and the ROC curve
+  6_model_diagram.png          diagram of the networks in the model file
+
+The diagram can also be drawn for an existing model file, without retraining:
+
+    python BSE-Opt/surrogate_plots.py study/beam.bsemodel.json --out study/beam_diagram.png
 """
 
 from __future__ import annotations
@@ -19,6 +24,7 @@ import numpy as np
 # reference palette (light mode) and chart tokens
 SURF, TXT, TXT2, GRID, AX = "#ffffff", "#191919", "#666666", "#e8e8e8", "#bdbdbd"
 BLUE, BLUE_L, ORANGE, REF = "#257de0", "#84b9f3", "#f47230", "#9c9c9c"
+RED, NEUTRAL = "#ec4647", "#d9d9d9"   # diverging pair (weight sign) and its neutral midpoint
 
 
 def _setup():
@@ -193,6 +199,166 @@ def feasibility(plt, out, pnames, params, feasible, prob, auc):
     plt.close(fig)
 
 
+def _mix(c1, c2, t):
+    a = [int(c1[i:i + 2], 16) for i in (1, 3, 5)]
+    b = [int(c2[i:i + 2], 16) for i in (1, 3, 5)]
+    return "#" + "".join(f"{round(x + (y - x) * t):02x}" for x, y in zip(a, b))
+
+
+def _shown(n, limit=10, keep=4):
+    """Indices of the units drawn for a layer of n units (the rest are summarized by an ellipsis)."""
+    return list(range(n)) if n <= limit else list(range(keep)) + [None] + list(range(n - keep, n))
+
+
+def _block_chain(ax, x0, width, y, items, title, note):
+    """A compact network drawn as boxes joined by arrows, fitted into [x0, x0 + width]."""
+    ax.text(x0, y + 0.075, title, fontsize=9.5, fontweight="bold", color=TXT, va="bottom")
+    ax.text(x0, y + 0.045, note, fontsize=8, color=TXT2, va="bottom")
+    gap = 0.022
+    w = (width - gap * (len(items) - 1)) / len(items)
+    x = x0
+    for i, (label, sub) in enumerate(items):
+        ax.add_patch(matplotlib_patches().FancyBboxPatch((x, y - 0.035), w, 0.07, boxstyle="round,pad=0.004,rounding_size=0.008",
+                                                        facecolor="#f4f4f4", edgecolor=AX, linewidth=0.8))
+        ax.text(x + w / 2, y + 0.010, label, ha="center", va="center", fontsize=8.5 if len(label) < 8 else 7.5, color=TXT, fontweight="bold")
+        ax.text(x + w / 2, y - 0.018, sub, ha="center", va="center", fontsize=7, color=TXT2)
+        if i < len(items) - 1:
+            ax.annotate("", xy=(x + w + gap, y), xytext=(x + w, y),
+                        arrowprops=dict(arrowstyle="-|>", color=REF, lw=0.9, shrinkA=1, shrinkB=1))
+        x += w + gap
+
+
+def matplotlib_patches():
+    import matplotlib.patches as mpatches
+    return mpatches
+
+
+def model_diagram(plt, path, model, note=None):
+    """Draws the networks of a .bsemodel.json (as a dict): the variable ensemble in detail, cost and feasibility as blocks."""
+    mpatches = matplotlib_patches()
+    pars, vars_ = model["parameters"], model["variables"]
+    members = model["ensemble"]
+    net = members[0]["layers"]
+    sizes = [len(net[0]["weights"])] + [len(layer["biases"]) for layer in net]
+    acts = [layer["activation"] for layer in net]
+    r2 = model.get("variable_cv_r2") or {}
+
+    fig_w, fig_h, ax_h = 12.5, 8.6, 0.9
+    fig = plt.figure(figsize=(fig_w, fig_h))
+    ax = fig.add_axes([0.0, 0.0, 1.0, ax_h])
+    ax.set_xlim(0, 1); ax.set_ylim(0, 1); ax.axis("off")
+    aspect = (fig_h * ax_h) / fig_w        # one y unit in x units, so circles stay round
+    radius = 0.0115
+
+    # ---- columns of the variable network
+    left, right, top, bottom = 0.20, 0.80, 0.86, 0.36
+    cols = len(sizes)
+    xs = [left + (right - left) * c / (cols - 1) for c in range(cols)]
+    pos = []
+    for c, n in enumerate(sizes):
+        shown = _shown(n)
+        k = len(shown)
+        ys = [top - (top - bottom) * (i + 0.5) / k for i in range(k)] if k > 1 else [(top + bottom) / 2]
+        pos.append([(u, xs[c], y) for u, y in zip(shown, ys)])
+
+    # ensemble: copies of the network behind it
+    pad = 0.035
+    for e in range(min(len(members), 4) - 1, 0, -1):
+        off = 0.008 * e
+        ax.add_patch(mpatches.FancyBboxPatch((left - pad + off, bottom - pad - off), right - left + 2 * pad, top - bottom + 2 * pad,
+                                             boxstyle="round,pad=0,rounding_size=0.012", facecolor="#f7f7f7",
+                                             edgecolor="#e2e2e2", linewidth=0.8, zorder=0))
+    ax.add_patch(mpatches.FancyBboxPatch((left - pad, bottom - pad), right - left + 2 * pad, top - bottom + 2 * pad,
+                                         boxstyle="round,pad=0,rounding_size=0.012", facecolor=SURF, edgecolor=AX, linewidth=0.9, zorder=0))
+
+    # connections of network 1, coloured by sign and weighted by size, per layer
+    for c, layer in enumerate(net):
+        W = np.array(layer["weights"])
+        pairs = [(a, b) for a in pos[c] if a[0] is not None for b in pos[c + 1] if b[0] is not None]
+        mags = np.array([abs(W[a[0], b[0]]) for a, b in pairs])
+        top_mag = mags.max() if len(mags) and mags.max() > 0 else 1.0
+        for (a, b), m in sorted(zip(pairs, mags), key=lambda t: t[1]):
+            r = m / top_mag
+            w = W[a[0], b[0]]
+            ax.plot([a[1], b[1]], [a[2], b[2]], color=_mix(NEUTRAL, BLUE if w >= 0 else RED, r ** 0.8),
+                    lw=0.3 + 1.9 * r, alpha=0.35 + 0.6 * r, zorder=1, solid_capstyle="round")
+
+    # units
+    for c, column in enumerate(pos):
+        face = "#f4f4f4" if 0 < c < cols - 1 else "#e8f1fc"
+        for u, x, y in column:
+            if u is None:
+                ax.text(x, y, "\u22ee", ha="center", va="center", fontsize=13, color=TXT2, zorder=3)
+            else:
+                ax.add_patch(mpatches.Ellipse((x, y), 2 * radius * aspect, 2 * radius, facecolor=face, edgecolor=TXT2,
+                                              linewidth=0.9, zorder=3))
+        if c == 0:
+            head, sub = f"{sizes[0]} inputs", "standardized"
+        elif c == cols - 1:
+            head, sub = f"{sizes[-1]} outputs", "scaled to the variable bounds"
+        else:
+            head, sub = f"{sizes[c]} units", acts[c - 1].replace("relu", "ReLU").replace("logistic", "sigmoid")
+        ax.text(xs[c], top + 0.08, head, ha="center", fontsize=9, fontweight="bold", color=TXT)
+        ax.text(xs[c], top + 0.057, sub, ha="center", fontsize=7.5, color=TXT2)
+
+    # input and output labels
+    for (u, x, y) in pos[0]:
+        if u is None:
+            continue
+        p = pars[u]
+        ax.text(x - 0.022, y + 0.006, p["name"], ha="right", va="center", fontsize=8.5, color=TXT, fontweight="bold")
+        ax.text(x - 0.022, y - 0.016, f"{p['train_min']:.3g} to {p['train_max']:.3g}", ha="right", va="center", fontsize=7, color=TXT2)
+    for (u, x, y) in pos[-1]:
+        if u is None:
+            continue
+        v = vars_[u]
+        lo, hi = (math.exp(v["lo"]), math.exp(v["hi"])) if v.get("log") else (v["lo"], v["hi"])
+        ax.text(x + 0.022, y + 0.006, v["name"] + ("  (log)" if v.get("log") else ""), ha="left", va="center", fontsize=8.5,
+                color=TXT, fontweight="bold")
+        extra = f"   R\u00b2 {r2[v['name']]:.2f}" if v["name"] in r2 else ""
+        ax.text(x + 0.022, y - 0.016, f"{lo:.3g} to {hi:.3g}{extra}", ha="left", va="center", fontsize=7, color=TXT2)
+
+    ax.text(left - pad, bottom - pad - 0.05,
+            f"\u00d7 {len(members)} networks with the same layout: Variables = their mean, Uncertainty = their spread. "
+            "Connections are shown for network 1, between the units drawn.", fontsize=8.5, color=TXT2)
+
+    # legend for the connection encoding (sign = colour, size = width), in one row
+    lx, ly = left - pad, bottom - pad - 0.088
+    for col, lab, lw in ((BLUE, "strong positive weight", 2.1), (RED, "strong negative weight", 2.1), (NEUTRAL, "weak weight", 0.6)):
+        ax.plot([lx, lx + 0.035], [ly, ly], color=col, lw=lw, solid_capstyle="round")
+        ax.text(lx + 0.044, ly, lab, va="center", fontsize=8, color=TXT)
+        lx += 0.2
+
+    # ---- the cost and feasibility networks as block chains
+    def chain(layers, n_in, out_label, out_sub):
+        items = [(str(n_in), "inputs")]
+        for layer in layers[:-1]:
+            items.append((str(len(layer["biases"])), layer["activation"].replace("relu", "ReLU")))
+        items.append((out_label, out_sub))
+        return items
+
+    y_row = 0.09
+    obj, feas = model.get("objective"), model.get("feasibility")
+    if obj:
+        caption = "Predicted Cost" + (f"; cross-validated R\u00b2 {obj['cv_r2']:.2f}" if obj.get("cv_r2") is not None else "")
+        _block_chain(ax, 0.04, 0.43, y_row, chain(obj["network"]["layers"], sizes[0], "cost", "log, rescaled"),
+                     "Cost network", caption)
+    if feas:
+        caption = "Feasibility (probability a feasible design exists)" + (f"; AUC {feas['cv_auc']:.3f}" if feas.get("cv_auc") is not None else "")
+        _block_chain(ax, 0.53, 0.43, y_row, chain(feas["network"]["layers"], sizes[0], "P(feasible)", "sigmoid"),
+                     "Feasibility network", caption)
+
+    n_weights = sum(len(l["weights"]) * len(l["biases"]) + len(l["biases"]) for l in net)
+    _title(fig, f"Predictive model: {sizes[0]} Sample Parameters \u2192 {sizes[-1]} variables",
+           f"Trained on {_n(model.get('training_runs', 0))} feasible runs ({model.get('created', '')}). "
+           f"Each variable network has {_n(n_weights)} weights; the input ranges are the training ranges, "
+           "the output ranges the variable bounds.")
+    if note:
+        fig.text(0.012, 0.912, note, fontsize=9, fontweight="bold", va="top", color=TXT)
+    fig.savefig(path)
+    plt.close(fig)
+
+
 def make_plots(out, stats):
     """stats: dict assembled by train_surrogate.py. Missing parts (e.g. no cross-validation) are skipped."""
     plt = _setup()
@@ -211,4 +377,33 @@ def make_plots(out, stats):
     if stats.get("feas_prob") is not None:
         feasibility(plt, out, stats["pnames"], stats["feas_params"], stats["feas_labels"], stats["feas_prob"], stats["auc"])
         written.append("5_feasibility.png")
+    if stats.get("model"):
+        model_diagram(plt, os.path.join(out, "6_model_diagram.png"), stats["model"])
+        written.append("6_model_diagram.png")
     return written
+
+
+def main(argv=None):
+    import argparse
+    import json
+    ap = argparse.ArgumentParser(description="Draw a diagram of a predictive model (.bsemodel.json from train_surrogate.py).")
+    ap.add_argument("model", help="the .bsemodel.json file")
+    ap.add_argument("--out", default=None, help="image to write: .png, .svg or .pdf (default: <model>_diagram.png)")
+    ap.add_argument("--note", default=None, help="extra text added to the diagram's subtitle")
+    args = ap.parse_args(argv)
+    try:
+        with open(args.model, encoding="utf-8") as fh:
+            model = json.load(fh)
+    except (OSError, ValueError) as err:
+        raise SystemExit(f"Could not read {args.model} as a model file: {err}")
+    if not isinstance(model, dict) or model.get("format") != "bse-surrogate":
+        raise SystemExit(f"{args.model} is not a BSE predictive model file.")
+    out = args.out or os.path.splitext(os.path.splitext(args.model)[0])[0] + "_diagram.png"
+    model_diagram(_setup(), out, model, args.note)
+    print(f"Wrote {os.path.abspath(out)}")
+    return 0
+
+
+if __name__ == "__main__":
+    import sys
+    sys.exit(main())
