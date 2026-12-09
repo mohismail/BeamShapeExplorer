@@ -61,6 +61,12 @@
   <ItemGroup>
     <Compile Include="DataTypes\VariableSection.cs" />
     <Compile Include="DataTypes\MaterialProperties.cs" />
+    <Compile Include="DataTypes\TCCMaterial.cs" />
+    <Compile Include="DataTypes\TCCSection.cs" />
+    <Compile Include="DataTypes\TCCGamma.cs" />
+    <Compile Include="TCCMaterialComponents.cs" />
+    <Compile Include="TCCSectionComponent.cs" />
+    <Compile Include="TCCGammaAnalysis.cs" />
     <Compile Include="FlexuralAnalysis.cs" />
     <Compile Include="BeamShapeExplorerInfo.cs" />
     <Compile Include="LoadEnvelope.cs" />
