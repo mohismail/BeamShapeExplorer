@@ -70,6 +70,12 @@ item is null when no such line fits.
   outputs stay null, the component never ran the code. The message under the component
   can be left over from an older version, so don't trust it on its own. Disable and
   re-enable the component (or press F5) to force it to run again.
+* **`IndentationError` / "unindent does not match …" when pasting.** Select everything in
+  the script editor (Ctrl+A) before pasting so no old code is left behind, and copy the
+  file from the raw file, not from a viewer that wraps long lines. If the error points at
+  the `class GSThrustLine` block and won't go away, delete everything from `class
+  GSThrustLine` to the end of the file. The script then runs in script mode with all
+  outputs working, but without the colour preview.
 * **No colours, and `out` ends with "script mode: colour preview is off".** The component
   is running the file as a plain script. Results and outputs still work, but the coloured
   preview needs SDK mode, which Rhino 8 picks when the script defines a top-level `class

@@ -458,7 +458,8 @@ def lp_max(c, A, b, eps=1e-9):
     if na:
         obj1 = [0.0] * (n + m) + [-1.0] * na
         run(obj1, list(range(ncol)))
-        if sum(T[i][-1] for i in range(len(T)) if basis[i] >= n + m) > 1e-7 * (1 + max(abs(v) for v in b)):
+        infeas = sum(T[i][-1] for i in range(len(T)) if basis[i] >= n + m)
+        if infeas > 1e-7 * (1 + max(abs(v) for v in b)):
             return None
         for i in range(len(T)):                             # drive artificials out
             if basis[i] >= n + m:
@@ -669,7 +670,8 @@ def report(res):
     L.append("Blocks: %d   total weight = %.3f kips" % (len(res["W"]), res["Wt"]))
     for i, (w, b) in enumerate(zip(res["W"], res["blocks"])):
         L.append("  block %2d  W = %8.3f k   centroid u = %.3f" % (i, w, b["cen"][0]))
-    L.append("H   (horizontal thrust) = %.3f kips%s" % (res["H"], "  (solved through C)" if res["C"] else ""))
+    via_c = "  (solved through C)" if res["C"] else ""
+    L.append("H   (horizontal thrust) = %.3f kips%s" % (res["H"], via_c))
     if res.get("auto"):
         L.append("    (auto: minimum-eccentricity search)")
     L.append("V_A = %.3f kips   V_B = %.3f kips" % (res["VA"], res["VB"]))
@@ -707,7 +709,8 @@ def report(res):
 
 def report_bounds(rmin, rmax, info):
     L = ["", "Min / max thrust lines that fit (ecc_lim = %.3g%s):" %
-         (info["ecc_lim"], ", no sliding at mu = %g" % info["mu"] if info["mu"] is not None else "")]
+         (info["ecc_lim"],
+          ", no sliding at mu = %g" % info["mu"] if info["mu"] is not None else "")]
     if rmin is None or rmax is None:
         if info.get("unbounded"):
             L.append("  maximum thrust is unbounded (check the support edges)")
@@ -715,11 +718,13 @@ def report_bounds(rmin, rmax, info):
             L.append("  NO thrust line fits inside the geometry -> not stable under self-weight")
         return "\n".join(L)
     for nm, r in (("min", rmin), ("max", rmax)):
-        touch = [j["k"] for j in r["joints"] if j["ecc"] is not None and j["ecc"] >= info["ecc_lim"] - 1e-6]
+        touch = [j["k"] for j in r["joints"]
+                 if j["ecc"] is not None and j["ecc"] >= info["ecc_lim"] - 1e-6]
         sl = [j["k"] for j in r["joints"] if info["mu"] is not None and j["slide"] is not None
               and j["slide"] >= info["mu"] - 1e-6]
         L.append("  H_%s = %.3f kips   A = (%.3f, %.3f)  B = (%.3f, %.3f)   touches joints %s%s" %
-                 ((nm, r["H"]) + r["A"] + r["B"] + (touch, ("   at friction limit %s" % sl) if sl else "")))
+                 ((nm, r["H"]) + r["A"] + r["B"] +
+                  (touch, ("   at friction limit %s" % sl) if sl else "")))
     L.append("  H_max / H_min = %.2f" % (rmax["H"] / rmin["H"]))
     if info["missing"]:
         L.append("  WARNING: no contact found after blocks %s (not constrained)" % info["missing"])
@@ -908,9 +913,30 @@ def _set_message(o):
         pass
 
 
-class GSThrustLine(Grasshopper.Kernel.GH_ScriptInstance):
-    """SDK mode: Grasshopper calls RunScript, then DrawViewportWires for the colours."""
+# Fallback: if the component runs this file in plain SCRIPT mode (inputs are globals),
+# compute anyway so the outputs and report still work (colour preview needs SDK mode).
+if _IN_RHINO and "ghenv" in globals() and "crvs" in globals():
+    try:
+        _o = _gh_main(globals())
+        W, Hs, thrust, load_line = _o["W"], _o["H"], _o["thrust"], _o["load_line"]
+        poles, rays, labels = _o["poles"], _as_tree(_o["rays"]), _o["labels"]
+        print(_o["out"])
+        print("\n(script mode: colour preview is off - see README, 'SDK mode')")
+        _set_message(_o)
+    except Exception as _e:
+        ghenv.Component.Message = "ERROR"
+        ghenv.Component.AddRuntimeMessage(
+            Grasshopper.Kernel.GH_RuntimeMessageLevel.Error, str(_e))
+        print("ERROR:", _e)
 
+
+# --------------------------------------------------------------------------------
+# SDK-mode component (must stay the LAST block of the file, shaped like Rhino 8's
+# template: Grasshopper calls RunScript, then DrawViewportWires for the colours).
+# If your Rhino refuses SDK mode, delete everything from "class GSThrustLine" to the
+# end: the script-mode block above still computes everything (no colour preview).
+# --------------------------------------------------------------------------------
+class GSThrustLine(Grasshopper.Kernel.GH_ScriptInstance):
     def RunScript(self, crvs, rho, depth, H, supports, ecc_lim, mu):
         self._o = None
         try:
@@ -954,20 +980,3 @@ class GSThrustLine(Grasshopper.Kernel.GH_ScriptInstance):
         for pt, ok in o["joint_draw"]:
             d.DrawPoint(pt, Rhino.Display.PointStyle.RoundSimple, 4,
                         _col("joint_ok" if ok else "joint_bad"))
-
-
-# Fallback: if the component runs this file in plain SCRIPT mode (inputs are globals),
-# compute anyway so the outputs and report still work (colour preview needs SDK mode).
-if _IN_RHINO and "ghenv" in globals() and "crvs" in globals():
-    try:
-        _o = _gh_main(globals())
-        W, Hs, thrust, load_line = _o["W"], _o["H"], _o["thrust"], _o["load_line"]
-        poles, rays, labels = _o["poles"], _as_tree(_o["rays"]), _o["labels"]
-        print(_o["out"])
-        print("\n(script mode: colour preview is off - see README, 'SDK mode')")
-        _set_message(_o)
-    except Exception as _e:
-        ghenv.Component.Message = "ERROR"
-        ghenv.Component.AddRuntimeMessage(
-            Grasshopper.Kernel.GH_RuntimeMessageLevel.Error, str(_e))
-        print("ERROR:", _e)
