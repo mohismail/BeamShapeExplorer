@@ -80,6 +80,10 @@ plus the governing (smallest) constraint `cMin` for Radical/DSE:
 
 Web buckling is not checked; a Remark is shown when h_w > 35 b_w.
 
+For the **Optimization Sampler** (Optimization tab), connect `u` with Constraint Limit `1` and type `<=`
+(or `c` with limit `0` and type `>=`), and use `CO2` (kgCO2e/m) or the mass as the objective.
+Each check stays a separate constraint, so the run CSV shows which one governs.
+
 ### Stages
 
 | Stage | Meaning |
