@@ -880,61 +880,94 @@ COLORS = {
 _KEYS = ("selected", "min", "max")
 
 try:
-    import System.Drawing as _sd
-    import Grasshopper as _gh
+    import System
+    import System.Drawing
+    import Grasshopper
+except ImportError:                       # outside Rhino: stubs so the core can be tested
+    import types as _types
+    Grasshopper = _types.SimpleNamespace(Kernel=_types.SimpleNamespace(GH_ScriptInstance=object))
+    System = None
 
-    def _col(key):
-        return _sd.Color.FromArgb(*COLORS[key])
 
-    class GSThrustLine(_gh.Kernel.GH_ScriptInstance):
-        """SDK-mode script: computes in RunScript, draws coloured previews."""
+def _col(key):
+    return System.Drawing.Color.FromArgb(*COLORS[key])
 
-        def RunScript(self, crvs, rho, depth, H, supports, ecc_lim, mu):
-            self._o = None
-            o = _gh_main(dict(crvs=crvs, rho=rho, depth=depth, H=H, supports=supports,
-                              ecc_lim=ecc_lim, mu=mu))
-            self._o = o
-            print(o["out"])
-            try:
-                ghenv.Component.Message = ("OK" if o["ok"] else "FAIL") + "  H=%.2fk" % o["H"][0]
-            except Exception:
-                pass
-            try:
-                from ghpythonlib import treehelpers as _th
-                rays = _th.list_to_tree(o["rays"])
-            except Exception:
-                rays = [ln for branch in o["rays"] for ln in branch]
-            return o["W"], o["H"], o["thrust"], o["load_line"], o["poles"], rays, o["labels"]
 
-        @property
-        def ClippingBox(self):
-            bb = rg.BoundingBox.Empty
-            o = getattr(self, "_o", None)
-            if o:
-                geo = [c for c in o["thrust"] if c is not None] + [o["load_line"]]
-                for c in geo:
-                    bb = rg.BoundingBox.Union(bb, c.GetBoundingBox(True))
-                for p in o["poles"]:
-                    if p is not None:
-                        bb = rg.BoundingBox.Union(bb, rg.BoundingBox(p, p))
-            return bb
+def _as_tree(branches):
+    try:
+        from ghpythonlib import treehelpers
+        return treehelpers.list_to_tree(branches)
+    except Exception:
+        return [ln for branch in branches for ln in branch]
 
-        def DrawViewportWires(self, args):
-            o = getattr(self, "_o", None)
-            if not o:
-                return
-            d = args.Display
-            d.DrawCurve(o["load_line"], _col("load"), 3)
-            for key, crv, pole, rays in zip(_KEYS, o["thrust"], o["poles"], o["rays"]):
-                if crv is None:
-                    continue
-                c = _col(key)
-                for ln in rays:
-                    d.DrawLine(ln, c, 1)
-                d.DrawCurve(crv, c, 4 if key == "selected" else 3)
-                d.DrawPoint(pole, Rhino.Display.PointStyle.RoundSimple, 5, c)
-            for pt, ok in o["joint_draw"]:
-                d.DrawPoint(pt, Rhino.Display.PointStyle.RoundSimple, 4,
-                            _col("joint_ok" if ok else "joint_bad"))
-except ImportError:
-    pass                                                   # outside Rhino: core only
+
+def _set_message(o):
+    try:
+        ghenv.Component.Message = ("OK" if o["ok"] else "FAIL") + "  H=%.2fk" % o["H"][0]
+    except Exception:
+        pass
+
+
+class GSThrustLine(Grasshopper.Kernel.GH_ScriptInstance):
+    """SDK mode: Grasshopper calls RunScript, then DrawViewportWires for the colours."""
+
+    def RunScript(self, crvs, rho, depth, H, supports, ecc_lim, mu):
+        self._o = None
+        try:
+            ghenv.Component.Message = "running"
+        except Exception:
+            pass
+        o = _gh_main(dict(crvs=crvs, rho=rho, depth=depth, H=H, supports=supports,
+                          ecc_lim=ecc_lim, mu=mu))
+        self._o = o
+        print(o["out"])
+        _set_message(o)
+        return o["W"], o["H"], o["thrust"], o["load_line"], o["poles"], \
+            _as_tree(o["rays"]), o["labels"]
+
+    @property
+    def ClippingBox(self):
+        bb = rg.BoundingBox.Empty
+        o = getattr(self, "_o", None)
+        if o:
+            for c in [c for c in o["thrust"] if c is not None] + [o["load_line"]]:
+                bb = rg.BoundingBox.Union(bb, c.GetBoundingBox(True))
+            for p in o["poles"]:
+                if p is not None:
+                    bb = rg.BoundingBox.Union(bb, rg.BoundingBox(p, p))
+        return bb
+
+    def DrawViewportWires(self, args):
+        o = getattr(self, "_o", None)
+        if not o:
+            return
+        d = args.Display
+        d.DrawCurve(o["load_line"], _col("load"), 3)
+        for key, crv, pole, rays in zip(_KEYS, o["thrust"], o["poles"], o["rays"]):
+            if crv is None:
+                continue
+            c = _col(key)
+            for ln in rays:
+                d.DrawLine(ln, c, 1)
+            d.DrawCurve(crv, c, 4 if key == "selected" else 3)
+            d.DrawPoint(pole, Rhino.Display.PointStyle.RoundSimple, 5, c)
+        for pt, ok in o["joint_draw"]:
+            d.DrawPoint(pt, Rhino.Display.PointStyle.RoundSimple, 4,
+                        _col("joint_ok" if ok else "joint_bad"))
+
+
+# Fallback: if the component runs this file in plain SCRIPT mode (inputs are globals),
+# compute anyway so the outputs and report still work (colour preview needs SDK mode).
+if _IN_RHINO and "ghenv" in globals() and "crvs" in globals():
+    try:
+        _o = _gh_main(globals())
+        W, Hs, thrust, load_line = _o["W"], _o["H"], _o["thrust"], _o["load_line"]
+        poles, rays, labels = _o["poles"], _as_tree(_o["rays"]), _o["labels"]
+        print(_o["out"])
+        print("\n(script mode: colour preview is off - see README, 'SDK mode')")
+        _set_message(_o)
+    except Exception as _e:
+        ghenv.Component.Message = "ERROR"
+        ghenv.Component.AddRuntimeMessage(
+            Grasshopper.Kernel.GH_RuntimeMessageLevel.Error, str(_e))
+        print("ERROR:", _e)

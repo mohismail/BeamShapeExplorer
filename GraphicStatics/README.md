@@ -64,6 +64,19 @@ orange = outside or sliding.*
 Lists of three are always ordered **[selected line, minimum thrust, maximum thrust]**. An
 item is null when no such line fits.
 
+### Troubleshooting
+
+* **Wrong or empty results.** Re-paste the latest script. If `out` stays empty and the
+  outputs stay null, the component never ran the code. The message under the component
+  can be left over from an older version, so don't trust it on its own. Disable and
+  re-enable the component (or press F5) to force it to run again.
+* **No colours, and `out` ends with "script mode: colour preview is off".** The component
+  is running the file as a plain script. Results and outputs still work, but the coloured
+  preview needs SDK mode, which Rhino 8 picks when the script defines a top-level `class
+  GSThrustLine(Grasshopper.Kernel.GH_ScriptInstance)`. Open the script editor, make sure
+  the whole file is pasted, and close the editor so the component re-reads it. If the
+  inputs or outputs get renamed, set them back to the names in the tables above.
+
 ## Driving it
 
 | set | what happens |
