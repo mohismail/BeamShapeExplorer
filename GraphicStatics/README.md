@@ -5,6 +5,8 @@ stacked blocks and draws:
 
 * the **force diagram**: load line, pole and rays, with the force in every ray
 * the **funicular polygon** and the **thrust line**, which is the locus of pressure points on each joint
+* the **minimum- and maximum-thrust lines**, the two extreme thrust lines that still fit
+  inside the geometry, with their poles and rays in the same force diagram
 * a **joint-by-joint check**: does the thrust stay inside each contact (eccentricity)
   and can friction hold it (sliding, F_t/F_n ≤ μ)
 
@@ -36,9 +38,12 @@ units.
 | `fscale` | Item | float | slider: model units per kip (optional) |
 | `mu` | Item | float | slider: friction coefficient (default 0.6) |
 | `auto` | Item | bool | Boolean Toggle: find the best admissible thrust line |
+| `ecc_lim` | Item | float | slider: allowed zone for the min/max lines. 1.0 = whole joint (default), 0.333 = middle third |
+| `fric` | Item | bool | Boolean Toggle: min/max lines must also not slide (uses `mu`) |
 
 3. Add these outputs: `W cen blocks act_lines load_line load_pts pole rays ray_forces thrust
-   funicular funic_pts joints joint_pts joint_ok ecc slide tag_pts tags`.
+   funicular funic_pts joints joint_pts joint_ok ecc slide tag_pts tags
+   H_min H_max thrust_min thrust_max funic_min funic_max pole_min pole_max rays_min rays_max`.
    (`out` is already there and prints the report.)
 4. Preview: `thrust` (thick red, e.g. Custom Preview), `rays`, `load_line` and `pole`.
    Wire `tag_pts` and `tags` into a **Text Tag** to label the weights and ray forces.
@@ -54,6 +59,40 @@ The variable names must match exactly. Unconnected optional inputs fall back to 
 | **Auto** | `auto = True` | Searches the support position along the base of the end block, and the crown height, for the line with the smallest joint eccentricity that does not slide. Overrides H and C. If you set `A`, only the crown height is searched. |
 
 If `H`, `C` and `auto` are all empty, C defaults to the centroid of the highest block.
+
+## Minimum and maximum thrust
+
+The component always computes the two extreme thrust lines that still fit inside the
+geometry. This is Heyman's limit analysis. The supports are free to move along the base of
+the end blocks, unless you fix `A`/`B`.
+
+* **Minimum thrust (`thrust_min`, `H_min`):** the arch spreads as far as it can. The line
+  touches the edges of the joints where the arch would open into a mechanism if the
+  supports moved apart.
+* **Maximum thrust (`thrust_max`, `H_max`):** the arch is squeezed as hard as it can be.
+  The hinges sit on the opposite edges.
+* **Any H between `H_min` and `H_max`** has at least one thrust line inside the geometry.
+  If no line fits, the report says so: the structure cannot stand under its own weight.
+* **`ecc_lim` narrows the allowed zone.** Set it to 1/3 to keep both lines in the middle
+  third of every joint. Set `fric = True` to also forbid sliding.
+
+Both poles are drawn on the same load line. Preview `thrust_min` and `thrust_max` in two
+colours, and `rays_min` and `rays_max` for the force diagram.
+
+How it is solved: take the left reaction (H, V_A) and its moment M_A as the unknowns. For
+the part of the structure left of any joint, the resultant force and its moment are
+linear in them. "Passes through the contact, ±ecc_lim × half-width about its centre, and is
+compressive" (and |F_t| ≤ μF_n) is then a set of linear inequalities, so min H and max H are
+two 3-variable linear programs. A small built-in simplex solves them exactly (no
+numpy/scipy) in about 0.01 s.
+
+![minmax](img/minmax_geometry.png)
+
+*Example file, `ecc_lim = 1`: H_min = 0.30 k, H_max = 3.03 k. The dots are the hinges.*
+
+![minmax third](img/minmax_middle_third.png)
+
+*Same file, `ecc_lim = 1/3` (middle third): H_min = 1.07 k, H_max = 1.63 k.*
 
 ## How it maps onto the draft (`261125_Myles_GS_example.gh`)
 
@@ -96,6 +135,9 @@ works for arches and corbelled arches whose blocks get higher toward the crown.
 * 11 blocks, W = 28.94 k, V_A = V_B = 14.47 k.
 * **Auto:** A = (5.59, 0), H = 1.30 k, max ecc 0.25, worst F_t/F_n = 0.59 at the top corbel
   joint. The arch can stand, but only with a fairly narrow range of H.
+* **Min/max thrust (inside the geometry):** H from 0.30 k to 3.03 k (ratio 10). Inside the
+  middle third: 1.07 k to 1.63 k. Inside the geometry with no sliding at μ = 0.6: 0.95 k to
+  1.31 k, limited by friction at the top corbel and keystone joints.
 * **The draft's support point** A = (2.39, 0), with C at the crown (H = 3.89 k), leaves 6 of
   10 joints (below). With A fixed at 2.39, no value of H works (best max ecc ≈ 1.49). The
   thrust has to land nearer the middle of the base block: an admissible, non-sliding line
