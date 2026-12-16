@@ -4,9 +4,10 @@
 stacked blocks and draws:
 
 * the **force diagram**: load line, pole and rays, with the force in every ray
-* the **funicular polygon** and the **thrust line**, which is the locus of pressure points on each joint
+* the **thrust line**, which is the locus of pressure points on each joint
 * the **minimum- and maximum-thrust lines**, the two extreme thrust lines that still fit
-  inside the geometry, with their poles and rays in the same force diagram
+  inside the geometry, with their poles and rays in the same force diagram (lists ordered
+  [selected, min, max])
 * a **joint-by-joint check**: does the thrust stay inside each contact (eccentricity)
   and can friction hold it (sliding, F_t/F_n ≤ μ)
 
@@ -16,68 +17,74 @@ units.
 
 ![auto](img/auto_admissible.png)
 
-*Example file, `auto = True`: thrust line inside the middle third of every joint, H = 1.30 k.*
+*Example file, auto (`H` empty) with `mu = 0.6`: thrust line inside the middle third of every joint, H = 1.30 k.*
 
 ## Setup
 
 1. Drop a **Python 3 Script** component (Rhino 8 → Maths → Script) and paste in all of
    `gs_thrust_line.py`.
-2. Add these inputs (zoom in on the component and click ⊕). Right-click each one and set its
-   access and type hint:
+2. Add **7 inputs** (zoom in, click ⊕). Right-click each to set its access and type hint:
 
-| input | access | type hint | wire from |
+| input | access | type hint | meaning |
 |---|---|---|---|
-| `crvs` | List | Curve | Curve param (Set Multiple Curves), the draft's first component |
-| `rho` | Item | float | slider `density (lb/ft3)` |
-| `depth` | Item | float | slider `depth (ft)` |
-| `A` | Item | Point3d | Point param: left support (optional) |
-| `B` | Item | Point3d | Point param: right support (optional, default = A mirrored) |
-| `C` | Item | Point3d | Point param: point the line must pass through (optional) |
-| `H` | Item | float | slider: horizontal thrust in kips (used when C is empty) |
-| `O` | Item | Point3d | Point param: top of load line (optional) |
-| `fscale` | Item | float | slider: model units per kip (optional) |
-| `mu` | Item | float | slider: friction coefficient (default 0.6) |
-| `auto` | Item | bool | Boolean Toggle: find the best admissible thrust line |
-| `ecc_lim` | Item | float | slider: allowed zone for the min/max lines. 1.0 = whole joint (default), 0.333 = middle third |
-| `fric` | Item | bool | Boolean Toggle: min/max lines must also not slide (uses `mu`) |
+| `crvs` | List | Curve | block outlines (closed, planar, any order) |
+| `rho` | Item | float | density, lb/ft³ (default 120) |
+| `depth` | Item | float | out-of-plane depth, ft (default 1) |
+| `H` | Item | float | horizontal thrust, kips. **Empty = auto** (best-fitting line) |
+| `supports` | List | Point3d | optional: `[A]` or `[A, B]`. Empty = free along the base of the end blocks |
+| `ecc_lim` | Item | float | zone the min/max lines must stay in: 1 = whole joint (default), 0.333 = middle third |
+| `mu` | Item | float | optional friction coefficient. If set, every line must also not slide |
 
-3. Add these outputs: `W cen blocks act_lines load_line load_pts pole rays ray_forces thrust
-   funicular funic_pts joints joint_pts joint_ok ecc slide tag_pts tags
-   H_min H_max thrust_min thrust_max funic_min funic_max pole_min pole_max rays_min rays_max`.
-   (`out` is already there and prints the report.)
-4. Preview: `thrust` (thick red, e.g. Custom Preview), `rays`, `load_line` and `pole`.
-   Wire `tag_pts` and `tags` into a **Text Tag** to label the weights and ray forces.
+3. Add **8 outputs**. `out` already exists and prints the full report.
 
-The variable names must match exactly. Unconnected optional inputs fall back to their defaults.
+| output | contents |
+|---|---|
+| `out` | report: weights, H, reactions, joint check, min/max thrust |
+| `W` | block weights (kips), ordered along the span |
+| `H` | `[H, H_min, H_max]` |
+| `thrust` | `[thrust line, min-thrust line, max-thrust line]` |
+| `load_line` | load line of the force diagram |
+| `poles` | `[pole, pole_min, pole_max]` |
+| `rays` | tree: `{0}` selected, `{1}` min, `{2}` max |
+| `labels` | TextDots: weights, ray forces, H values, and the result at each joint (`ok 0.25` / `X 1.40` = eccentricity) |
 
-## Three ways to drive it
+4. Preview: put `thrust` through **List Item** (0, 1, 2) and **Custom Preview** in three
+   colours. Do the same for `rays` with **Explode Tree**. `labels` preview on their own.
 
-| mode | set | what happens |
-|---|---|---|
-| **Given thrust** | `H` (slider) | V_A is solved so the line closes from A to B. Move the slider to see the line change. |
-| **Three-pin** | `C` | H is solved so the line passes through A, C and B (e.g. C at the crown). |
-| **Auto** | `auto = True` | Searches the support position along the base of the end block, and the crown height, for the line with the smallest joint eccentricity that does not slide. Overrides H and C. If you set `A`, only the crown height is searched. |
+Lists of three are always ordered **[selected line, minimum thrust, maximum thrust]**. An
+item is null when no such line fits.
 
-If `H`, `C` and `auto` are all empty, C defaults to the centroid of the highest block.
+## Driving it
+
+| set | what happens |
+|---|---|
+| nothing (`H` empty) | **Auto:** finds the line with the smallest joint eccentricity (and no sliding if `mu` is set). The supports may move along the base of the end blocks. |
+| `H` slider | **Given thrust:** V_A is solved so the line closes from A to B. Move the slider and the line changes. Without `supports`, A and B sit under the end blocks' centroids. |
+| `supports` | Fixes A (and B) for all three lines. B defaults to A mirrored about the centre of mass. |
+| `mu` | Adds the sliding check to the report and makes auto/min/max respect it |
+| `ecc_lim` | Narrows the zone for the min/max lines (1/3 = middle third) |
+
+The force-diagram scale (load line = 75 % of the structure height) and its position (right
+of the structure) are automatic. Move the outputs if you want them elsewhere.
 
 ## Minimum and maximum thrust
 
 The component always computes the two extreme thrust lines that still fit inside the
 geometry. This is Heyman's limit analysis. The supports are free to move along the base of
-the end blocks, unless you fix `A`/`B`.
+the end blocks, unless you fix them with `supports`.
 
-* **Minimum thrust (`thrust_min`, `H_min`):** the arch spreads as far as it can. The line
+* **Minimum thrust (item 1 of `thrust` and `H`):** the arch spreads as far as it can. The line
   touches the edges of the joints where the arch would open into a mechanism if the
   supports moved apart.
-* **Maximum thrust (`thrust_max`, `H_max`):** the arch is squeezed as hard as it can be.
+* **Maximum thrust (item 2):** the arch is squeezed as hard as it can be.
   The hinges sit on the opposite edges.
 * **Any H between `H_min` and `H_max`** has at least one thrust line inside the geometry.
   If no line fits, the report says so: the structure cannot stand under its own weight.
 * **`ecc_lim` narrows the allowed zone.** Set it to 1/3 to keep both lines in the middle
-  third of every joint. Set `fric = True` to also forbid sliding.
+  third of every joint. Set `mu` to also forbid sliding.
 
-Both poles are drawn on the same load line. Preview `thrust_min` and `thrust_max` in two
-colours, and `rays_min` and `rays_max` for the force diagram.
+All three poles are drawn on the same load line (items 1 and 2 of `poles`, branches {1}
+and {2} of `rays`).
 
 How it is solved: take the left reaction (H, V_A) and its moment M_A as the unknowns. For
 the part of the structure left of any joint, the resultant force and its moment are
@@ -98,13 +105,12 @@ numpy/scipy) in about 0.01 s.
 
 | draft components | here |
 |---|---|
-| Area → centroids, Sort List by centroid x | blocks sorted by centroid along the span (`W`, `cen`, `blocks`) |
-| Expression `A*depth*rho/1000`, Unit Z | `W` (kips), drawn downward from `O` as `load_line` |
-| Python "move point by each vector" | `load_pts` |
-| Division by 2, Move along X by slider, Point | pole = O − (H, V_A)·fscale. V_A = W/2 only for symmetric cases; here it is solved from A and B. |
-| Line / Vector 2Pt from the pole | `rays` (the length divided by fscale is the force in kips, given in `ray_forces`) |
+| Area → centroids, Sort List by centroid x | blocks sorted by centroid along the span (`W`) |
+| Expression `A*depth*rho/1000`, Unit Z | `W` (kips), drawn downward as `load_line` |
+| Division by 2, Move along X by slider, Point | `poles`: H to the left and V_A below the top of the load line. V_A = W/2 only for symmetric cases; here it is solved from A and B. |
+| Line / Vector 2Pt from the pole | `rays` (the force in each ray is printed in `labels`) |
 | YZ Plane mirror of the half | not needed: every block is analysed. B defaults to A mirrored about the centre of mass. |
-| *(missing)* | funicular/thrust line drawn on the structure, plus the joint and sliding check |
+| *(missing)* | thrust line drawn on the structure, min/max thrust lines, joint and sliding check |
 
 ## Method
 

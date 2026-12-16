@@ -2,93 +2,55 @@
 """
 GS Thrust Line  -  graphic statics for 2D stacked-block structures under self-weight
 =====================================================================================
+Paste this file into a Grasshopper "Python 3 Script" component (Rhino 8) and create
+the 7 inputs and 8 outputs below (zoom in, use + / -). Names must match exactly.
 
-Paste this whole file into a Grasshopper "Python 3 Script" component (Rhino 8).
-Create the inputs/outputs below (zoom in on the component and use +/- ), set the
-type hints and access exactly as listed, then wire it up.
+INPUTS                 access  type hint  notes
+------------------------------------------------------------------------------------
+crvs      blocks       List    Curve      closed planar block outlines, any order, in
+                                          the XZ, YZ or XY (gravity -Y) plane
+rho       density      Item    float      lb/ft^3                         (default 120)
+depth     depth        Item    float      ft, out of plane                (default 1)
+H         thrust       Item    float      kips. EMPTY = auto: the best-fitting line
+                                          (smallest joint eccentricity, no sliding)
+supports  supports     List    Point3d    optional: [A] or [A, B]. Empty = free along
+                                          the base of the end blocks (auto/min/max) or
+                                          under the end centroids (given H)
+ecc_lim   zone         Item    float      zone the min/max lines must stay in:
+                                          1 = whole joint (default), 0.333 = middle third
+mu        friction     Item    float      optional friction coefficient. If set, joints
+                                          are checked for sliding and every line
+                                          (auto / min / max) must not slide
 
-The blocks are drawn as closed planar curves in a vertical plane. The plane is
-detected automatically:  XZ (gravity = -Z), YZ (gravity = -Z) or XY (gravity = -Y).
+OUTPUTS   (lists of 3 are always [selected line, minimum thrust, maximum thrust])
+------------------------------------------------------------------------------------
+out        report: weights, H, reactions, joint-by-joint check, min/max thrust
+W          block weights [kips], ordered along the span
+H          [H, H_min, H_max]  horizontal thrust [kips]
+thrust     [thrust line, min-thrust line, max-thrust line]  (locus of pressure points)
+load_line  load line of the force diagram
+poles      [pole, pole_min, pole_max]
+rays       tree {0} selected, {1} min, {2} max: rays from each pole to the load line
+labels     TextDots: block weights, ray forces, H values, and joint results
+           (ecc = distance from joint centre / half-joint; > 1 means outside)
 
-INPUTS                       access   type hint   notes
------------------------------------------------------------------------------------
-crvs     block outlines      List     Curve       closed, planar (any shape, any order)
-rho      density             Item     float       lb/ft^3            (default 120)
-depth    out-of-plane depth  Item     float       ft                 (default 1)
-A        thrust start pt     Item     Point3d     left support. Default: base of the
-                                                  left-most block, under its centroid
-B        thrust end pt       Item     Point3d     right support. Default: A mirrored about
-                                                  the vertical through the total centroid
-C        thrust pass pt      Item     Point3d     optional 3rd point (e.g. crown). If given,
-                                                  H is SOLVED so the line passes through C
-H        horizontal thrust   Item     float       kips, used only when C is empty
-                                                  (if both are empty, C = centroid of the
-                                                  highest block)
-O        force diagram orig  Item     Point3d     top of the load line. Default: right of
-                                                  the structure
-fscale   force scale         Item     float       model units per kip. Default: load line
-                                                  = 75 % of the structure height
-mu       friction coeff.     Item     float       sliding check at each joint (default 0.6)
-auto     find admissible     Item     bool        True: search H (and A/B along the base of
-                                                  the end blocks, unless A is given) for the
-                                                  thrust line with the smallest eccentricity.
-                                                  Overrides H and C.
-ecc_lim  min/max zone        Item     float       how far from the joint centre the min/max
-                                                  thrust lines may go: 1.0 = anywhere inside
-                                                  the geometry (default), 0.333 = middle third
-fric     min/max friction    Item     bool        True: min/max lines must also not slide
-                                                  (|F_t| <= mu F_n at every joint)
+Preview tip: Custom Preview `thrust` / `rays` with List Item 0, 1, 2 in three colours.
 
-OUTPUTS
------------------------------------------------------------------------------------
-out          text report (weights, H, reactions, joint check) - the standard output
-W            block weights [kips], ordered left -> right
-cen          block centroids, same order
-blocks       block curves, same order
-act_lines    vertical lines of action through each centroid
-load_line    load line polyline (force diagram)
-load_pts     points on the load line (n + 1)
-pole         pole point
-rays         rays: pole -> each load-line point (n + 1 lines)
-ray_forces   force carried by each ray / thrust-line segment [kips]
-thrust       thrust line = locus of pressure points: A -> joint crossings -> B
-funicular    funicular polygon A -> vertices on the lines of action -> B (its segments
-             are the lines of action of the joint forces; vertices may fall outside the
-             blocks, that is normal)
-funic_pts    vertices of the funicular polygon
-joints       contact segments between consecutive blocks
-joint_pts    where the thrust line crosses each joint
-joint_ok     True if the crossing lies inside the contact AND the joint does not slide
-slide        friction demand at each joint |F_tangential / F_normal| (slides if > mu)
-ecc          eccentricity at each joint, as fraction of half-joint length (0 = centre,
-             1 = edge, >1 = outside)
-tag_pts, tags  label locations and text (wire to a Text Tag component)
-H_min, H_max         minimum / maximum horizontal thrust of all lines that fit [kips]
-thrust_min/_max      the minimum- and maximum-thrust lines (locus of pressure points)
-funic_min/_max       their funicular polygons
-pole_min/_max        their poles (same load line, so the force diagram shows both)
-rays_min/_max        their rays
+Units: W = A[ft^2] * depth[ft] * rho[lb/ft^3] / 1000 = kips; model areas are converted
+to ft^2 from the Rhino document units.
 
-Units: weights are A[ft^2] * depth[ft] * rho[lb/ft^3] / 1000 = kips. Model areas are
-converted to ft^2 from the Rhino document units, so the model may be in any unit.
-
-Method (classic funicular construction):
-  * W_i act vertically through each block centroid; blocks are ordered along the span.
-  * For a thrust line A -> B with horizontal thrust H the height above A is
+Method:
+  * W_i acts vertically through each block centroid; blocks are ordered along the span.
+  * Thrust line A -> B with horizontal thrust H (classic funicular):
         z(x) = zA + [ V_A (x - xA) - sum_{x_i < x} W_i (x - x_i) ] / H
-    with V_A = [ H (zB - zA) + sum W_i (xB - x_i) ] / (xB - xA)  (closes through B).
-  * Passing through C gives H = M0(xC) / [ (zC - zA) - (zB - zA)(xC - xA)/(xB - xA) ],
-    M0 = simply-supported "moment" of the weights about C on span A-B.
-  * Min/max thrust (limit analysis, Heyman): over all thrust lines that stay inside
-    every joint (and the base of the end blocks), H is minimised and maximised. With
-    the left reaction (H, V_A, M_A) as unknowns, "passes through the joint and is
-    compressive" is linear, so each is a 3-variable linear program (solved exactly by
-    a built-in simplex, no numpy/scipy needed). The min-thrust line touches the
-    joint edges where the arch would open into a mechanism. The max-thrust line
-    pushes outward on the supports.
-  * Force diagram: load line drawn downward from O; the pole sits H to the left and
-    V_A below O, so each ray is parallel to the matching thrust-line segment and its
-    length (/ fscale) is the compressive force in that segment.
+        V_A  = [ H (zB - zA) + sum W_i (xB - x_i) ] / (xB - xA)
+    It is drawn as the locus of the points where the joint forces cross the joints.
+  * Force diagram: load line hangs from O, the pole sits H left and V_A below O; each
+    ray is parallel to its thrust segment and its length / scale is the force.
+  * Min / max thrust (Heyman limit analysis): with the left reaction (H, V_A, M_A) as
+    unknowns, "the force passes through each contact (within ecc_lim), is compressive
+    (and does not slide)" is linear, so H_min and H_max are two 3-variable linear
+    programs, solved exactly by the built-in simplex below.
 """
 
 import math
@@ -593,7 +555,9 @@ def report(res):
     L.append("A = (%.3f, %.3f)   B = (%.3f, %.3f)" % (res["A"] + res["B"]))
     L.append("Max thrust-line force   = %.3f kips" % max(res["seg_forces"]))
     bad = 0
-    L.append("Joint check (ecc: 0 = centre, 1 = edge; sliding if F_t/F_n > mu = %s):" % res["mu"])
+    L.append("Joint check (ecc: 0 = centre, 1 = edge; %s):" %
+             ("sliding if F_t/F_n > mu = %g" % res["mu"] if res["mu"] is not None
+              else "friction not checked - set mu"))
     for j in res["joints"]:
         if j["seg"] is None:
             L.append("  joint %2d-%2d  no shared edge found" % (j["k"], j["k"] + 1))
@@ -611,7 +575,8 @@ def report(res):
             L.append("  joint %2d-%2d  ecc = %.2f  F_t/F_n = %.2f  %s" %
                      (j["k"], j["k"] + 1, j["ecc"], j["slide"], ", ".join(flag) or "ok"))
     L.append("RESULT: %s   (max ecc = %.2f; <= 0.33 = middle third)" %
-             ("thrust line inside all joints, no sliding" if bad == 0 else
+             (("thrust line inside all joints" + (", no sliding" if res["mu"] is not None else ""))
+              if bad == 0 else
               "%d joint(s) fail" % bad, res["max_ecc"]))
     return "\n".join(L)
 
@@ -637,6 +602,7 @@ def report_bounds(rmin, rmax, info):
     return "\n".join(L)
 
 
+
 # --------------------------------------------------------------------------------
 # Grasshopper / RhinoCommon wrapper
 # --------------------------------------------------------------------------------
@@ -648,14 +614,15 @@ except ImportError:
     _IN_RHINO = False
 
 
-def _gh_main():
-    g = globals()
+def _gh_main(g):
     curves = [c for c in (g.get("crvs") or []) if c is not None]
     if not curves:
         raise ValueError("connect closed block curves to 'crvs'")
     _rho = g.get("rho") if g.get("rho") is not None else 120.0
     _depth = g.get("depth") if g.get("depth") is not None else 1.0
-    _mu = g.get("mu") if g.get("mu") is not None else 0.6
+    _mu = g.get("mu")
+    _ecc = g.get("ecc_lim") if g.get("ecc_lim") is not None else 1.0
+    _H = g.get("H")
 
     doc = Rhino.RhinoDoc.ActiveDoc
     mtol = doc.ModelAbsoluteTolerance if doc else 0.001
@@ -663,18 +630,21 @@ def _gh_main():
         lf = Rhino.RhinoMath.UnitScale(doc.ModelUnitSystem, Rhino.UnitSystem.Feet)
     except Exception:
         lf = 1.0
+    a2 = lf * lf
+    tol = mtol * 10
 
-    # --- detect drawing plane ---------------------------------------------------
+    # --- drawing plane ------------------------------------------------------------
     bb = rg.BoundingBox.Empty
     for c in curves:
         bb = rg.BoundingBox.Union(bb, c.GetBoundingBox(True))
     ext = (bb.Max.X - bb.Min.X, bb.Max.Y - bb.Min.Y, bb.Max.Z - bb.Min.Z)
-    if ext[1] <= max(ext) * 1e-6 + mtol:            # XZ plane, gravity -Z
-        ui, vi, wi = 0, 2, 1
-    elif ext[0] <= max(ext) * 1e-6 + mtol:          # YZ plane, gravity -Z
-        ui, vi, wi = 1, 2, 0
-    elif ext[2] <= max(ext) * 1e-6 + mtol:          # XY plane, gravity -Y
-        ui, vi, wi = 0, 1, 2
+    flat = max(ext) * 1e-6 + mtol
+    if ext[1] <= flat:
+        ui, vi, wi = 0, 2, 1                                   # XZ, gravity -Z
+    elif ext[0] <= flat:
+        ui, vi, wi = 1, 2, 0                                   # YZ, gravity -Z
+    elif ext[2] <= flat:
+        ui, vi, wi = 0, 1, 2                                   # XY, gravity -Y
     else:
         raise ValueError("block curves must lie in the XZ, YZ or XY plane")
     w0 = (bb.Min.X, bb.Min.Y, bb.Min.Z)[wi]
@@ -687,7 +657,7 @@ def _gh_main():
         c[ui], c[vi], c[wi] = uv[0], uv[1], w0
         return rg.Point3d(c[0], c[1], c[2])
 
-    # --- blocks -----------------------------------------------------------------
+    # --- blocks -------------------------------------------------------------------
     blocks = []
     for c in curves:
         if not c.IsClosed:
@@ -699,107 +669,92 @@ def _gh_main():
         poly = [to2(p) for p in pl]
         if len(poly) > 1 and poly[0] == poly[-1]:
             poly = poly[:-1]
-        blocks.append(dict(area=amp.Area, cen=to2(amp.Centroid), poly=poly, crv=c))
+        blocks.append(dict(area=amp.Area, cen=to2(amp.Centroid), poly=poly))
 
-    def opt2(name):
-        v = g.get(name)
-        return to2(v) if v is not None else None
+    sup = [to2(p) for p in (g.get("supports") or []) if p is not None]
+    A = sup[0] if len(sup) > 0 else None
+    B = sup[1] if len(sup) > 1 else None
 
-    if g.get("auto"):
-        res = find_admissible(blocks, _rho, _depth, A=opt2("A"), B=opt2("B"),
-                              area_to_ft2=lf * lf, tol=mtol * 10, mu=_mu)
+    # --- selected line: given H, or auto ----------------------------------------
+    if _H is None:
+        res = find_admissible(blocks, _rho, _depth, A=A, B=B, area_to_ft2=a2, tol=tol, mu=_mu)
     else:
-        res = solve_thrust(blocks, _rho, _depth, A=opt2("A"), B=opt2("B"), C=opt2("C"),
-                           H=g.get("H"), area_to_ft2=lf * lf, tol=mtol * 10, mu=_mu)
+        res = solve_thrust(blocks, _rho, _depth, A=A, B=B, H=_H, area_to_ft2=a2, tol=tol, mu=_mu)
 
-    _ecc_lim = g.get("ecc_lim") if g.get("ecc_lim") is not None else 1.0
+    # --- min / max thrust ---------------------------------------------------------
     try:
-        rmin, rmax, binfo = thrust_bounds(blocks, _rho, _depth, A=opt2("A"), B=opt2("B"),
-                                          area_to_ft2=lf * lf, tol=mtol * 10,
-                                          ecc_lim=_ecc_lim,
-                                          mu=_mu if g.get("fric") else None)
+        rmin, rmax, binfo = thrust_bounds(blocks, _rho, _depth, A=A, B=B, area_to_ft2=a2,
+                                          tol=tol, ecc_lim=_ecc, mu=_mu)
     except ValueError as e:
         rmin = rmax = None
-        binfo = dict(ecc_lim=_ecc_lim, mu=None, missing=[], error=str(e))
+        binfo = dict(ecc_lim=_ecc, mu=_mu, missing=[], error=str(e))
+    lines = [res, rmin, rmax]
 
-    # --- force diagram ------------------------------------------------------------
+    # --- force diagram (shared load line, one pole per line) -----------------------
     umin, vmin = to2(bb.Min)
     umax, vmax = to2(bb.Max)
     height, width = vmax - vmin, umax - umin
-    s = g.get("fscale") or (0.75 * height / res["Wt"])
-    Oin = g.get("O")
-    Hs_all = [abs(res["H"])] + [r["H"] for r in (rmin, rmax) if r is not None]
-    O2 = to2(Oin) if Oin is not None else (umax + 0.3 * width + max(Hs_all) * s, vmax)
-    load2, pole2 = force_diagram(res, O2, s)
+    s = 0.75 * height / res["Wt"]                              # model units per kip
+    Hmax = max(abs(r["H"]) for r in lines if r is not None)
+    O2 = (umax + 0.3 * width + Hmax * s, vmax)
 
-    # --- outputs ------------------------------------------------------------------
     o = {}
+    load2, _ = force_diagram(res, O2, s)
+    load3 = [to3(p) for p in load2]
+    o["load_line"] = rg.PolylineCurve(load3)
     o["W"] = res["W"]
-    o["cen"] = [to3(b["cen"]) for b in res["blocks"]]
-    o["blocks"] = [b["crv"] for b in res["blocks"]]
-    o["act_lines"] = [rg.Line(to3((b["cen"][0], vmin - 0.1 * height)),
-                              to3((b["cen"][0], vmax + 0.1 * height))) for b in res["blocks"]]
-    o["load_pts"] = [to3(p) for p in load2]
-    o["load_line"] = rg.PolylineCurve(o["load_pts"])
-    o["pole"] = to3(pole2)
-    o["rays"] = [rg.Line(o["pole"], p) for p in o["load_pts"]]
-    o["ray_forces"] = res["seg_forces"]
-    o["thrust"] = rg.PolylineCurve([to3(p) for p in res["thrust"]])
-    o["funic_pts"] = [to3(p) for p in res["funicular"]]
-    o["funicular"] = rg.PolylineCurve(o["funic_pts"])
-    o["joints"] = [rg.Line(to3(j["seg"][0]), to3(j["seg"][1])) if j["seg"] else None
-                   for j in res["joints"]]
-    o["joint_pts"] = [to3(j["pt"]) if j["pt"] else None for j in res["joints"]]
-    o["joint_ok"] = [j["ok"] for j in res["joints"]]
-    o["ecc"] = [j["ecc"] for j in res["joints"]]
-    o["slide"] = [j["slide"] for j in res["joints"]]
-    tp, tg = [], []
-    for i, w in enumerate(res["W"]):                       # weights on load line
-        a, b = load2[i], load2[i + 1]
-        tp.append(to3((a[0] + 0.05 * width, 0.5 * (a[1] + b[1]))))
-        tg.append("W%d=%.2fk" % (i, w))
-    for r, f in zip(o["rays"], res["seg_forces"]):         # forces on rays
-        tp.append(r.PointAt(0.5))
-        tg.append("%.2fk" % f)
-    tp.append(o["pole"])
-    tg.append("pole  H=%.2fk" % res["H"])
-    o["tag_pts"], o["tags"] = tp, tg
-    for nm, r in (("min", rmin), ("max", rmax)):
+    o["H"], o["thrust"], o["poles"], o["rays"] = [], [], [], []
+    for r in lines:
         if r is None:
-            for k in ("thrust_", "funic_", "pole_", "rays_", "H_"):
-                o[k + nm] = None
+            o["H"].append(None); o["thrust"].append(None); o["poles"].append(None)
+            o["rays"].append([])
             continue
-        _, pl = force_diagram(r, O2, s)
-        o["H_" + nm] = r["H"]
-        o["thrust_" + nm] = rg.PolylineCurve([to3(p) for p in r["thrust"]])
-        o["funic_" + nm] = rg.PolylineCurve([to3(p) for p in r["funicular"]])
-        o["pole_" + nm] = to3(pl)
-        o["rays_" + nm] = [rg.Line(o["pole_" + nm], p) for p in o["load_pts"]]
-        tp.append(o["pole_" + nm])
-        tg.append("H_%s=%.2fk" % (nm, r["H"]))
+        _, pole2 = force_diagram(r, O2, s)
+        pole3 = to3(pole2)
+        o["H"].append(r["H"])
+        o["thrust"].append(rg.PolylineCurve([to3(p) for p in r["thrust"]]))
+        o["poles"].append(pole3)
+        o["rays"].append([rg.Line(pole3, p) for p in load3])
+
+    # --- labels -------------------------------------------------------------------
+    dots = []
+
+    def dot(text, uv):
+        dots.append(rg.TextDot(text, to3(uv)))
+
+    for i, w in enumerate(res["W"]):
+        dot("W%d %.2fk" % (i, w), (O2[0] + 0.04 * width, 0.5 * (load2[i][1] + load2[i + 1][1])))
+    pole0 = to2(o["poles"][0])
+    for p, f in zip(load2, res["seg_forces"]):                # force in each ray
+        dot("%.2fk" % f, (0.5 * (p[0] + pole0[0]), 0.5 * (p[1] + pole0[1])))
+    for nm, r in zip(("H", "H_min", "H_max"), lines):
+        if r is not None:
+            _, p2 = force_diagram(r, O2, s)
+            dot("%s %.2fk" % (nm, r["H"]), p2)
+    for j in res["joints"]:
+        if j["pt"] is not None:
+            dot(("ok %.2f" if j["ok"] else "X %.2f") % j["ecc"], j["pt"])
+    o["labels"] = dots
+
     o["out"] = report(res) + report_bounds(rmin, rmax, binfo)
     if binfo.get("error"):
         o["out"] += "\n  min/max not computed: " + binfo["error"]
-    o["H"] = res["H"]
+    o["ok"] = all(j["ok"] for j in res["joints"])
     return o
 
 
 if _IN_RHINO and "ghenv" in globals():
     try:
-        _o = _gh_main()
-        W = _o["W"]; cen = _o["cen"]; blocks = _o["blocks"]; act_lines = _o["act_lines"]
-        load_line = _o["load_line"]; load_pts = _o["load_pts"]; pole = _o["pole"]
-        rays = _o["rays"]; ray_forces = _o["ray_forces"]
-        thrust = _o["thrust"]; funicular = _o["funicular"]; funic_pts = _o["funic_pts"]
-        joints = _o["joints"]; joint_pts = _o["joint_pts"]; joint_ok = _o["joint_ok"]
-        ecc = _o["ecc"]; slide = _o["slide"]; tag_pts = _o["tag_pts"]; tags = _o["tags"]
-        H_min = _o["H_min"]; H_max = _o["H_max"]
-        thrust_min = _o["thrust_min"]; thrust_max = _o["thrust_max"]
-        funic_min = _o["funic_min"]; funic_max = _o["funic_max"]
-        pole_min = _o["pole_min"]; pole_max = _o["pole_max"]
-        rays_min = _o["rays_min"]; rays_max = _o["rays_max"]
+        _o = _gh_main(globals())
+        W, H, thrust, load_line = _o["W"], _o["H"], _o["thrust"], _o["load_line"]
+        poles, labels = _o["poles"], _o["labels"]
+        try:
+            from ghpythonlib import treehelpers as _th
+            rays = _th.list_to_tree(_o["rays"])
+        except Exception:
+            rays = [ln for branch in _o["rays"] for ln in branch]
         print(_o["out"])
-        ghenv.Component.Message = ("OK" if all(_o["joint_ok"]) else "FAIL") + "  H=%.2fk" % _o["H"]
+        ghenv.Component.Message = ("OK" if _o["ok"] else "FAIL") + "  H=%.2fk" % _o["H"][0]
     except Exception as e:
         ghenv.Component.AddRuntimeMessage(
             __import__("Grasshopper").Kernel.GH_RuntimeMessageLevel.Error, str(e))
