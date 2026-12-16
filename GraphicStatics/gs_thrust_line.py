@@ -2,11 +2,10 @@
 """
 GS Thrust Line  -  graphic statics for 2D stacked-block structures under self-weight
 =====================================================================================
-Paste this whole file into a Grasshopper "Python 3 Script" component (Rhino 8). The file
-defines a GH_ScriptInstance class ("SDK mode"), so the component computes in RunScript
-and draws the thrust lines, poles and rays in colour itself (see COLORS below).
-Create the 7 inputs and 8 outputs below (zoom in, use + / -). Names must match exactly;
-the outputs must be in this order.
+Paste this whole file into a Grasshopper "Python 3 Script" component (Rhino 8) and
+create the 7 inputs and 8 outputs below (zoom in, use + / -). Names must match exactly.
+It runs as a normal script; the coloured preview is drawn by a Rhino display conduit
+(see COLORS near the end of the file).
 
 INPUTS                 access  type hint  notes
 ------------------------------------------------------------------------------------
@@ -39,7 +38,7 @@ rays       tree {0} selected, {1} min, {2} max: rays from each pole to the load 
 labels     TextDots: block weights, ray forces, H values, and joint results
            (ecc = distance from joint centre / half-joint; > 1 means outside)
 
-Colour preview (drawn by the component): selected line green, minimum-thrust line blue,
+Colour preview (drawn while the component's preview is on): selected line green, minimum-thrust line blue,
 maximum-thrust line red (each with its own pole and rays), load line dark grey, joint
 crossings green = ok / orange = outside or sliding. Edit COLORS to change them.
 
@@ -884,19 +883,6 @@ COLORS = {
 }
 _KEYS = ("selected", "min", "max")
 
-try:
-    import System
-    import System.Drawing
-    import Grasshopper
-except ImportError:                       # outside Rhino: stubs so the core can be tested
-    import types as _types
-    Grasshopper = _types.SimpleNamespace(Kernel=_types.SimpleNamespace(GH_ScriptInstance=object))
-    System = None
-
-
-def _col(key):
-    return System.Drawing.Color.FromArgb(*COLORS[key])
-
 
 def _as_tree(branches):
     try:
@@ -906,77 +892,89 @@ def _as_tree(branches):
         return [ln for branch in branches for ln in branch]
 
 
-def _set_message(o):
-    try:
-        ghenv.Component.Message = ("OK" if o["ok"] else "FAIL") + "  H=%.2fk" % o["H"][0]
-    except Exception:
-        pass
+# --------------------------------------------------------------------------------
+# Colour preview: a Rhino display conduit (plain script mode, no SDK class needed).
+# One conduit per component, kept in scriptcontext.sticky and replaced on every run.
+# It draws only while its component exists, is enabled and has preview on.
+# --------------------------------------------------------------------------------
+if _IN_RHINO:
+    import System
+    import System.Drawing
+
+    def _col(key):
+        return System.Drawing.Color.FromArgb(*COLORS[key])
+
+    class _GSConduit(Rhino.Display.DisplayConduit):
+        comp = None
+        o = None
+        bb = None
+
+        def _live(self):
+            c = self.comp
+            try:
+                return (c is not None and not c.Hidden and not c.Locked
+                        and c.OnPingDocument() is not None)
+            except Exception:
+                return False
+
+        def CalculateBoundingBox(self, e):
+            if self._live() and self.bb is not None:
+                e.IncludeBoundingBox(self.bb)
+
+        def DrawForeground(self, e):
+            if not self._live():
+                return
+            o, d = self.o, e.Display
+            d.DrawCurve(o["load_line"], _col("load"), 3)
+            for key, crv, pole, rays in zip(_KEYS, o["thrust"], o["poles"], o["rays"]):
+                if crv is None:
+                    continue
+                c = _col(key)
+                for ln in rays:
+                    d.DrawLine(ln, c, 1)
+                d.DrawCurve(crv, c, 4 if key == "selected" else 3)
+                d.DrawPoint(pole, Rhino.Display.PointStyle.RoundSimple, 5, c)
+            for pt, ok in o["joint_draw"]:
+                d.DrawPoint(pt, Rhino.Display.PointStyle.RoundSimple, 4,
+                            _col("joint_ok" if ok else "joint_bad"))
+
+    def _show_colours(o):
+        import scriptcontext as sc
+        key = "gs_thrust_line_conduit_%s" % ghenv.Component.InstanceGuid
+        old = sc.sticky.get(key)
+        if old is not None:
+            try:
+                old.Enabled = False
+            except Exception:
+                pass
+        bb = rg.BoundingBox.Empty
+        for c in [c for c in o["thrust"] if c is not None] + [o["load_line"]]:
+            bb = rg.BoundingBox.Union(bb, c.GetBoundingBox(True))
+        for p in o["poles"]:
+            if p is not None:
+                bb = rg.BoundingBox.Union(bb, rg.BoundingBox(p, p))
+        cond = _GSConduit()
+        cond.comp, cond.o, cond.bb = ghenv.Component, o, bb
+        cond.Enabled = True
+        sc.sticky[key] = cond
 
 
-# Fallback: if the component runs this file in plain SCRIPT mode (inputs are globals),
-# compute anyway so the outputs and report still work (colour preview needs SDK mode).
-if _IN_RHINO and "ghenv" in globals() and "crvs" in globals():
+# --------------------------------------------------------------------------------
+# Run (Grasshopper script mode: inputs arrive as global variables)
+# --------------------------------------------------------------------------------
+if _IN_RHINO and "ghenv" in globals():
     try:
         _o = _gh_main(globals())
         W, Hs, thrust, load_line = _o["W"], _o["H"], _o["thrust"], _o["load_line"]
         poles, rays, labels = _o["poles"], _as_tree(_o["rays"]), _o["labels"]
         print(_o["out"])
-        print("\n(script mode: colour preview is off - see README, 'SDK mode')")
-        _set_message(_o)
+        ghenv.Component.Message = ("OK" if _o["ok"] else "FAIL") + "  H=%.2fk" % _o["H"][0]
+        try:
+            _show_colours(_o)
+        except Exception as _e:
+            print("\n(colour preview unavailable: %s)" % _e)
     except Exception as _e:
         ghenv.Component.Message = "ERROR"
         ghenv.Component.AddRuntimeMessage(
-            Grasshopper.Kernel.GH_RuntimeMessageLevel.Error, str(_e))
+            __import__("Grasshopper").Kernel.GH_RuntimeMessageLevel.Error, str(_e))
         print("ERROR:", _e)
-
-
-# --------------------------------------------------------------------------------
-# SDK-mode component (must stay the LAST block of the file, shaped like Rhino 8's
-# template: Grasshopper calls RunScript, then DrawViewportWires for the colours).
-# If your Rhino refuses SDK mode, delete everything from "class GSThrustLine" to the
-# end: the script-mode block above still computes everything (no colour preview).
-# --------------------------------------------------------------------------------
-class GSThrustLine(Grasshopper.Kernel.GH_ScriptInstance):
-    def RunScript(self, crvs, rho, depth, H, supports, ecc_lim, mu):
-        self._o = None
-        try:
-            ghenv.Component.Message = "running"
-        except Exception:
-            pass
-        o = _gh_main(dict(crvs=crvs, rho=rho, depth=depth, H=H, supports=supports,
-                          ecc_lim=ecc_lim, mu=mu))
-        self._o = o
-        print(o["out"])
-        _set_message(o)
-        return o["W"], o["H"], o["thrust"], o["load_line"], o["poles"], \
-            _as_tree(o["rays"]), o["labels"]
-
-    @property
-    def ClippingBox(self):
-        bb = rg.BoundingBox.Empty
-        o = getattr(self, "_o", None)
-        if o:
-            for c in [c for c in o["thrust"] if c is not None] + [o["load_line"]]:
-                bb = rg.BoundingBox.Union(bb, c.GetBoundingBox(True))
-            for p in o["poles"]:
-                if p is not None:
-                    bb = rg.BoundingBox.Union(bb, rg.BoundingBox(p, p))
-        return bb
-
-    def DrawViewportWires(self, args):
-        o = getattr(self, "_o", None)
-        if not o:
-            return
-        d = args.Display
-        d.DrawCurve(o["load_line"], _col("load"), 3)
-        for key, crv, pole, rays in zip(_KEYS, o["thrust"], o["poles"], o["rays"]):
-            if crv is None:
-                continue
-            c = _col(key)
-            for ln in rays:
-                d.DrawLine(ln, c, 1)
-            d.DrawCurve(crv, c, 4 if key == "selected" else 3)
-            d.DrawPoint(pole, Rhino.Display.PointStyle.RoundSimple, 5, c)
-        for pt, ok in o["joint_draw"]:
-            d.DrawPoint(pt, Rhino.Display.PointStyle.RoundSimple, 4,
-                        _col("joint_ok" if ok else "joint_bad"))

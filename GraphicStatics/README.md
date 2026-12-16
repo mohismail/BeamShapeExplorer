@@ -10,7 +10,7 @@ stacked blocks and draws:
   [selected, min, max])
 * a **joint-by-joint check**: does the thrust stay inside each contact (eccentricity)
   and can friction hold it (sliding, F_t/F_n ≤ μ)
-* everything **in colour**, drawn by the component itself: selected line green, minimum
+* everything **in colour** (drawn through a Rhino display conduit): selected line green, minimum
   thrust blue, maximum thrust red, each with its own pole and rays
 
 Blocks **do not need shared edges**. Contacts are found across small gaps and overlaps,
@@ -29,8 +29,8 @@ orange = outside or sliding.*
 ## Setup
 
 1. Drop a **Python 3 Script** component (Rhino 8 → Maths → Script) and paste in all of
-   `gs_thrust_line.py`. The file defines a `GH_ScriptInstance` class, so the component runs
-   in *SDK mode*: it computes in `RunScript` and draws the coloured preview itself.
+   `gs_thrust_line.py` (press Ctrl+A in the editor first so nothing old is left). It runs
+   as a normal script.
 2. Add **7 inputs** (zoom in, click ⊕). Right-click each to set its access and type hint:
 
 | input | access | type hint | meaning |
@@ -43,7 +43,7 @@ orange = outside or sliding.*
 | `ecc_lim` | Item | float | zone the min/max lines must stay in: 1 = whole joint (default), 0.333 = middle third |
 | `mu` | Item | float | optional friction coefficient. If set, every line must also not slide |
 
-3. Add **8 outputs**, **in this order** (SDK mode fills them in order). `out` already
+3. Add **8 outputs**. `out` already
    exists and prints the full report.
 
 | output | contents |
@@ -70,18 +70,14 @@ item is null when no such line fits.
   outputs stay null, the component never ran the code. The message under the component
   can be left over from an older version, so don't trust it on its own. Disable and
   re-enable the component (or press F5) to force it to run again.
-* **`IndentationError` / "unindent does not match …" when pasting.** Select everything in
-  the script editor (Ctrl+A) before pasting so no old code is left behind, and copy the
-  file from the raw file, not from a viewer that wraps long lines. If the error points at
-  the `class GSThrustLine` block and won't go away, delete everything from `class
-  GSThrustLine` to the end of the file. The script then runs in script mode with all
-  outputs working, but without the colour preview.
-* **No colours, and `out` ends with "script mode: colour preview is off".** The component
-  is running the file as a plain script. Results and outputs still work, but the coloured
-  preview needs SDK mode, which Rhino 8 picks when the script defines a top-level `class
-  GSThrustLine(Grasshopper.Kernel.GH_ScriptInstance)`. Open the script editor, make sure
-  the whole file is pasted, and close the editor so the component re-reads it. If the
-  inputs or outputs get renamed, set them back to the names in the tables above.
+* **`IndentationError` when pasting.** Press Ctrl+A in the script editor before
+  pasting, and copy from the raw file, not from a viewer that wraps long lines.
+* **No colours.** The colours come from a Rhino display conduit that only draws while the
+  component's preview is on and the component isn't disabled. If `out` ends with
+  "colour preview unavailable", the conduit couldn't be created on your Rhino build; the
+  results, outputs and labels still work, and you can colour the outputs with **Custom
+  Preview** instead. The colours sit on top of Grasshopper's normal grey preview of the
+  same outputs.
 
 ## Driving it
 
