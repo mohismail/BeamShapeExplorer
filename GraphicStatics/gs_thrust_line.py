@@ -2,13 +2,18 @@
 """
 GS Thrust Line  -  graphic statics for 2D stacked-block structures under self-weight
 =====================================================================================
-Paste this file into a Grasshopper "Python 3 Script" component (Rhino 8) and create
-the 7 inputs and 8 outputs below (zoom in, use + / -). Names must match exactly.
+Paste this whole file into a Grasshopper "Python 3 Script" component (Rhino 8). The file
+defines a GH_ScriptInstance class ("SDK mode"), so the component computes in RunScript
+and draws the thrust lines, poles and rays in colour itself (see COLORS below).
+Create the 7 inputs and 8 outputs below (zoom in, use + / -). Names must match exactly;
+the outputs must be in this order.
 
 INPUTS                 access  type hint  notes
 ------------------------------------------------------------------------------------
 crvs      blocks       List    Curve      closed planar block outlines, any order, in
-                                          the XZ, YZ or XY (gravity -Y) plane
+                                          the XZ, YZ or XY (gravity -Y) plane. Blocks do
+                                          NOT need shared edges: small gaps, overlaps and
+                                          mismatched vertices are fine (see GAP_FRAC)
 rho       density      Item    float      lb/ft^3                         (default 120)
 depth     depth        Item    float      ft, out of plane                (default 1)
 H         thrust       Item    float      kips. EMPTY = auto: the best-fitting line
@@ -26,7 +31,7 @@ OUTPUTS   (lists of 3 are always [selected line, minimum thrust, maximum thrust]
 ------------------------------------------------------------------------------------
 out        report: weights, H, reactions, joint-by-joint check, min/max thrust
 W          block weights [kips], ordered along the span
-H          [H, H_min, H_max]  horizontal thrust [kips]
+Hs         [H, H_min, H_max]  horizontal thrust [kips]
 thrust     [thrust line, min-thrust line, max-thrust line]  (locus of pressure points)
 load_line  load line of the force diagram
 poles      [pole, pole_min, pole_max]
@@ -34,7 +39,14 @@ rays       tree {0} selected, {1} min, {2} max: rays from each pole to the load 
 labels     TextDots: block weights, ray forces, H values, and joint results
            (ecc = distance from joint centre / half-joint; > 1 means outside)
 
-Preview tip: Custom Preview `thrust` / `rays` with List Item 0, 1, 2 in three colours.
+Colour preview (drawn by the component): selected line green, minimum-thrust line blue,
+maximum-thrust line red (each with its own pole and rays), load line dark grey, joint
+crossings green = ok / orange = outside or sliding. Edit COLORS to change them.
+
+Contacts between neighbouring blocks are found without shared edges: nearly parallel
+edges (within PAR_ANGLE) closer than GAP_FRAC x block size give an edge contact on the
+mid-line between them; otherwise a corner contact becomes a point (hinge). The supports
+are the lowest near-horizontal edge of each end block.
 
 Units: W = A[ft^2] * depth[ft] * rho[lb/ft^3] / 1000 = kips; model areas are converted
 to ft^2 from the Rhino document units.
@@ -83,28 +95,99 @@ def _edges(poly):
     return [(poly[i], poly[(i + 1) % n]) for i in range(n) if poly[i] != poly[(i + 1) % n]]
 
 
-def contact_segment(poly_a, poly_b, tol):
-    """Longest collinear overlap between the boundaries of two polygons, or None."""
-    best, best_len = None, tol
-    for p0, p1 in _edges(poly_a):
-        dx, dy = p1[0] - p0[0], p1[1] - p0[1]
-        L = math.hypot(dx, dy)
-        if L < tol:
+GAP_FRAC = 0.15      # contacts are found across gaps / overlaps up to this fraction of
+                     # the smaller block's size (sqrt of its area). Edit if needed.
+PAR_ANGLE = 10.0     # max angle [deg] between two edges to count as facing each other
+
+
+def _closest_on_seg(p, a, b):
+    dx, dy = b[0] - a[0], b[1] - a[1]
+    L2 = dx * dx + dy * dy
+    t = 0.0 if L2 == 0 else max(0.0, min(1.0, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / L2))
+    return (a[0] + t * dx, a[1] + t * dy)
+
+
+def find_contact(blk_a, blk_b, tol):
+    """Contact between two blocks WITHOUT requiring a shared edge.
+    1. Edge contact: any pair of edges (one per block) that are nearly parallel
+       (< PAR_ANGLE) and closer than the gap tolerance; the contact is the overlap of
+       their projections, placed on the mid-line between them. Works for exact
+       shared edges, small gaps, small overlaps and mismatched vertices.
+    2. Point contact: otherwise, if the blocks come within the gap tolerance, the
+       contact is the single closest point (a hinge the thrust must pass through).
+    Returns dict(seg=(p0, p1), n=(nx, nz) unit normal pointing from a into b,
+    kind='edge'|'point', gap=signed gap) or None."""
+    pa, pb = blk_a["poly"], blk_b["poly"]
+    size = math.sqrt(max(min(blk_a["area"], blk_b["area"]), 0.0))
+    gmax = max(tol, GAP_FRAC * size)
+    cos_lim = math.cos(math.radians(PAR_ANGLE))
+    ca, cb = blk_a["cen"], blk_b["cen"]
+    best, best_score = None, 0.0
+    for a0, a1 in _edges(pa):
+        dx, dy = a1[0] - a0[0], a1[1] - a0[1]
+        La = math.hypot(dx, dy)
+        if La < tol:
             continue
-        ux, uy = dx / L, dy / L
-        for q0, q1 in _edges(poly_b):
-            # both ends of q on the infinite line of p ?
-            d0 = (q0[0] - p0[0]) * uy - (q0[1] - p0[1]) * ux
-            d1 = (q1[0] - p0[0]) * uy - (q1[1] - p0[1]) * ux
-            if abs(d0) > tol or abs(d1) > tol:
+        ux, uy = dx / La, dy / La
+        nx, ny = -uy, ux
+        for b0, b1 in _edges(pb):
+            ex, ey = b1[0] - b0[0], b1[1] - b0[1]
+            Lb = math.hypot(ex, ey)
+            if Lb < tol or abs(ux * ex + uy * ey) / Lb < cos_lim:
                 continue
-            t0 = (q0[0] - p0[0]) * ux + (q0[1] - p0[1]) * uy
-            t1 = (q1[0] - p0[0]) * ux + (q1[1] - p0[1]) * uy
-            lo, hi = max(0.0, min(t0, t1)), min(L, max(t0, t1))
-            if hi - lo > best_len:
-                best_len = hi - lo
-                best = ((p0[0] + ux * lo, p0[1] + uy * lo), (p0[0] + ux * hi, p0[1] + uy * hi))
-    return best
+            # coordinates of b's ends in a's edge frame
+            t0 = (b0[0] - a0[0]) * ux + (b0[1] - a0[1]) * uy
+            t1 = (b1[0] - a0[0]) * ux + (b1[1] - a0[1]) * uy
+            d0 = (b0[0] - a0[0]) * nx + (b0[1] - a0[1]) * ny
+            d1 = (b1[0] - a0[0]) * nx + (b1[1] - a0[1]) * ny
+            if t1 < t0:
+                t0, t1, d0, d1 = t1, t0, d1, d0
+            lo, hi = max(0.0, t0), min(La, t1)
+            if hi - lo <= tol:
+                continue
+
+            def off(t):
+                return d0 if t1 == t0 else d0 + (d1 - d0) * (t - t0) / (t1 - t0)
+            dlo, dhi = off(lo), off(hi)
+            dist = max(abs(dlo), abs(dhi))
+            if dist > gmax:
+                continue
+            score = (hi - lo) * (1.0 - dist / gmax) ** 2 + 1e-12
+            if score > best_score:
+                q0 = (a0[0] + ux * lo + nx * 0.5 * dlo, a0[1] + uy * lo + ny * 0.5 * dlo)
+                q1 = (a0[0] + ux * hi + nx * 0.5 * dhi, a0[1] + uy * hi + ny * 0.5 * dhi)
+                jx, jy = q1[0] - q0[0], q1[1] - q0[1]
+                jl = math.hypot(jx, jy)
+                n = (jy / jl, -jx / jl)
+                if (cb[0] - ca[0]) * n[0] + (cb[1] - ca[1]) * n[1] < 0:
+                    n = (-n[0], -n[1])
+                best_score = score
+                best = dict(seg=(q0, q1), n=n, kind="edge", gap=0.5 * (dlo + dhi))
+    if best is not None:
+        return best
+    # point contact: closest approach between the two outlines
+    dmin, pair = float("inf"), None
+    for P, Q in ((pa, pb), (pb, pa)):
+        for v in P:
+            for e0, e1 in _edges(Q):
+                c = _closest_on_seg(v, e0, e1)
+                d = math.hypot(c[0] - v[0], c[1] - v[1])
+                if d < dmin:
+                    dmin, pair = d, (v, c) if P is pa else (c, v)
+    if pair is None or dmin > gmax:
+        return None
+    m = (0.5 * (pair[0][0] + pair[1][0]), 0.5 * (pair[0][1] + pair[1][1]))
+    nx, ny = pair[1][0] - pair[0][0], pair[1][1] - pair[0][1]
+    if math.hypot(nx, ny) < tol:
+        nx, ny = cb[0] - ca[0], cb[1] - ca[1]
+    L = math.hypot(nx, ny)
+    return dict(seg=(m, m), n=(nx / L, ny / L), kind="point", gap=dmin)
+
+
+def _closest_on_line(p, l0, l1):
+    dx, dy = l1[0] - l0[0], l1[1] - l0[1]
+    t = ((p[0] - l0[0]) * dx + (p[1] - l0[1]) * dy) / (dx * dx + dy * dy)
+    return (l0[0] + t * dx, l0[1] + t * dy)
 
 
 def line_segment_hit(l0, l1, s0, s1):
@@ -185,26 +268,38 @@ def solve_thrust(blocks, rho, depth, A=None, B=None, C=None, H=None,
     # ---- joints between consecutive blocks ------------------------------------
     joints = []
     for k in range(len(blocks) - 1):
-        seg = contact_segment(blocks[k]["poly"], blocks[k + 1]["poly"], tol)
-        if seg is None:
-            joints.append(dict(seg=None, pt=None, ok=False, ecc=None, slide=None, k=k))
+        con = find_contact(blocks[k], blocks[k + 1], tol)
+        if con is None:
+            joints.append(dict(seg=None, pt=None, ok=False, ecc=None, slide=None, k=k,
+                               kind=None))
             continue
-        p, t = line_segment_hit(thrust[k + 1], thrust[k + 2], seg[0], seg[1])
-        if p is None:
-            joints.append(dict(seg=seg, pt=None, ok=False, ecc=None, slide=None, k=k))
-            continue
-        ecc = abs(2 * t - 1)
-        # friction demand: force in thrust segment k+1 resolved on the joint
-        Fx, Fz = H, VA - sum(W[:k + 1])
-        jx, jz = seg[1][0] - seg[0][0], seg[1][1] - seg[0][1]
-        jl = math.hypot(jx, jz)
-        ft = abs(Fx * jx + Fz * jz) / jl
-        fn = abs(Fx * jz - Fz * jx) / jl
-        dem = ft / fn if fn > 1e-12 else float("inf")
-        inside = -1e-9 <= t <= 1 + 1e-9
+        seg, (nx, nz) = con["seg"], con["n"]
+        Fx, Fz = H, VA - sum(W[:k + 1])        # force from block k onto block k+1
+        if con["kind"] == "point":
+            # hinge: the thrust must pass through the contact point
+            l0, l1 = thrust[k + 1], thrust[k + 2]
+            p = _closest_on_line(seg[0], l0, l1)
+            size = math.sqrt(min(blocks[k]["area"], blocks[k + 1]["area"]))
+            dist = math.hypot(p[0] - seg[0][0], p[1] - seg[0][1])
+            inside = dist <= 0.02 * size
+            ecc = 0.0 if inside else dist / (0.02 * size)
+            p = seg[0]
+        else:
+            p, t = line_segment_hit(thrust[k + 1], thrust[k + 2], seg[0], seg[1])
+            if p is None:
+                joints.append(dict(seg=seg, pt=None, ok=False, ecc=None, slide=None, k=k,
+                                   kind=con["kind"]))
+                continue
+            ecc = abs(2 * t - 1)
+            inside = -1e-9 <= t <= 1 + 1e-9
+        # friction demand: force resolved on the contact normal / tangent
+        fn = Fx * nx + Fz * nz
+        ft = abs(-Fx * nz + Fz * nx)
+        dem = ft / fn if fn > 1e-12 else float("inf")     # fn <= 0 would be tension
         slides = mu is not None and dem > mu
-        joints.append(dict(seg=seg, pt=p, ok=inside and not slides, inside=inside,
-                           ecc=ecc, slide=dem, k=k))
+        joints.append(dict(seg=seg, pt=p, ok=inside and fn > 0 and not slides,
+                           inside=inside and fn > 0, ecc=ecc, slide=dem, k=k,
+                           kind=con["kind"]))
 
     locus = [A] + [j["pt"] for j in joints if j["pt"] is not None] + [B]
     eccs = [j["ecc"] if j["ecc"] is not None else float("inf") for j in joints]
@@ -225,22 +320,28 @@ def find_admissible(blocks, rho, depth, A=None, B=None, area_to_ft2=1.0, tol=1e-
     xg = sum(a * b["cen"][0] for a, b in zip(areas, base)) / sum(areas)
     vmin = min(p[1] for b in base for p in b["poly"])
     vmax = max(p[1] for b in base for p in b["poly"])
+    eA = _base_edge(base[0], tol=tol)
+    eB = _base_edge(base[-1], tol=tol)
     if A is None:
-        b0 = base[0]
-        zmin = min(p[1] for p in b0["poly"])
-        bot = [p[0] for p in b0["poly"] if abs(p[1] - zmin) <= max(tol, 1e-9) * 10]
-        u0, u1 = (min(bot), max(bot)) if len(bot) > 1 else (b0["cen"][0],) * 2
+        u0, u1 = eA[0][0], eA[1][0]
         cands = [u0 + (u1 - u0) * (i + 0.5) / n_pos for i in range(n_pos)]
-        zA = zmin
     else:
         u0 = u1 = A[0]
         cands = [A[0]]
-        zA = A[1]
+
+    def ptA(u):
+        return A if A is not None else (u, _z_on_edge(eA, u))
+
+    def ptB(u):
+        if B is not None:
+            return B
+        ub = min(max(2 * xg - u, eB[0][0]), eB[1][0])        # mirrored, kept on the base
+        return (ub, _z_on_edge(eB, ub))
     zs = [vmin + (vmax - vmin) * (i + 0.5) / n_z for i in range(n_z)]
 
     def run(u, zc):
         try:
-            return solve_thrust(blocks, rho, depth, A=(u, zA), B=B, C=(xg, zc),
+            return solve_thrust(blocks, rho, depth, A=ptA(u), B=ptB(u), C=(xg, zc),
                                 area_to_ft2=area_to_ft2, tol=tol, mu=mu)
         except ValueError:
             return None
@@ -375,14 +476,28 @@ def lp_max(c, A, b, eps=1e-9):
     return y
 
 
-def _base_edge(block, cen, tol):
-    """Lowest edge of a block (its support on the ground)."""
-    vmin = min(p[1] for p in block["poly"])
-    cand = [(p0, p1) for p0, p1 in _edges(block["poly"])
-            if abs(p0[1] - vmin) <= tol and abs(p1[1] - vmin) <= tol]
+def _base_edge(block, cen=None, tol=1e-6):
+    """Support edge of an end block: its lowest near-horizontal edge (within
+    PAR_ANGLE), ordered left -> right. No exact horizontality or shared ground line
+    is needed. Falls back to the lowest vertex (a point support)."""
+    sin_lim = math.sin(math.radians(PAR_ANGLE))
+    cand = []
+    for p0, p1 in _edges(block["poly"]):
+        L = math.hypot(p1[0] - p0[0], p1[1] - p0[1])
+        if L > tol and abs(p1[1] - p0[1]) / L <= sin_lim:
+            cand.append((0.5 * (p0[1] + p1[1]), -L, (p0, p1) if p0[0] <= p1[0] else (p1, p0)))
     if not cand:
-        return None
-    return max(cand, key=lambda e: abs(e[1][0] - e[0][0]))
+        v = min(block["poly"], key=lambda q: q[1])
+        return (v, v)
+    vlow = min(c[0] for c in cand)
+    size = math.sqrt(max(block["area"], 0.0))
+    near = [c for c in cand if c[0] <= vlow + GAP_FRAC * size]
+    return min(near, key=lambda c: (c[1], c[0]))[2]          # longest of the lowest
+
+
+def _z_on_edge(e, u):
+    (x0, z0), (x1, z1) = e
+    return z0 if abs(x1 - x0) < 1e-12 else z0 + (z1 - z0) * (u - x0) / (x1 - x0)
 
 
 def thrust_bounds(blocks, rho, depth, A=None, B=None, area_to_ft2=1.0, tol=1e-6,
@@ -401,9 +516,15 @@ def thrust_bounds(blocks, rho, depth, A=None, B=None, area_to_ft2=1.0, tol=1e-6,
     # contacts as (e_mid, half-length, unit normal pointing "downstream", Wc, Sx)
     contacts = []
 
-    def add_contact(seg, n_hint_from, Wc, Sx, fixed=None):
+    def add_contact(seg, n_hint_from, Wc, Sx, fixed=None, normal=None):
         if fixed is not None:                                # a fixed point
             contacts.append((fixed, 0.0, None, Wc, Sx))
+            return
+        if normal is not None:                               # from find_contact
+            (a0, a1) = seg
+            mx, mz = 0.5 * (a0[0] + a1[0]), 0.5 * (a0[1] + a1[1])
+            L = math.hypot(a1[0] - a0[0], a1[1] - a0[1])
+            contacts.append(((mx, mz), 0.5 * L * ecc_lim, normal, Wc, Sx))
             return
         (a0, a1) = seg
         mx, mz = 0.5 * (a0[0] + a1[0]), 0.5 * (a0[1] + a1[1])
@@ -418,8 +539,8 @@ def thrust_bounds(blocks, rho, depth, A=None, B=None, area_to_ft2=1.0, tol=1e-6,
     info = dict(missing=[])
     # left support: ground -> block 0 (upstream = below the base)
     e = _base_edge(blocks[0], blocks[0]["cen"], tol)
-    if A is None and e is None:
-        raise ValueError("min/max: no horizontal base edge on the first block")
+    if A is None and e[0] == e[1]:
+        A = e[0]                                             # point support
     if A is None:
         c0 = blocks[0]["cen"]
         add_contact(e, (c0[0], 2 * e[0][1] - c0[1]), 0.0, 0.0)
@@ -429,16 +550,16 @@ def thrust_bounds(blocks, rho, depth, A=None, B=None, area_to_ft2=1.0, tol=1e-6,
     for k in range(n - 1):
         Wc += W[k]
         Sx += W[k] * xs[k]
-        seg = contact_segment(blocks[k]["poly"], blocks[k + 1]["poly"], tol)
-        if seg is None:
+        con = find_contact(blocks[k], blocks[k + 1], tol)
+        if con is None:
             info["missing"].append(k)
             continue
-        add_contact(seg, blocks[k]["cen"], Wc, Sx)
+        add_contact(con["seg"], None, Wc, Sx, normal=con["n"])
     Wc += W[-1]
     Sx += W[-1] * xs[-1]
     e = _base_edge(blocks[-1], blocks[-1]["cen"], tol)
-    if B is None and e is None:
-        raise ValueError("min/max: no horizontal base edge on the last block")
+    if B is None and e[0] == e[1]:
+        B = e[0]
     if B is None:
         add_contact(e, blocks[-1]["cen"], Wc, Sx)          # block -> ground
     else:
@@ -560,7 +681,8 @@ def report(res):
               else "friction not checked - set mu"))
     for j in res["joints"]:
         if j["seg"] is None:
-            L.append("  joint %2d-%2d  no shared edge found" % (j["k"], j["k"] + 1))
+            L.append("  joint %2d-%2d  blocks do not touch (gap > GAP_FRAC x block size)" %
+                     (j["k"], j["k"] + 1))
             bad += 1
         elif j["pt"] is None:
             L.append("  joint %2d-%2d  thrust parallel to joint" % (j["k"], j["k"] + 1))
@@ -572,6 +694,8 @@ def report(res):
             if res["mu"] is not None and j["slide"] > res["mu"]:
                 flag.append("SLIDES (needs mu >= %.2f)" % j["slide"])
             bad += 0 if j["ok"] else 1
+            if j.get("kind") == "point":
+                flag.insert(0, "point contact")
             L.append("  joint %2d-%2d  ecc = %.2f  F_t/F_n = %.2f  %s" %
                      (j["k"], j["k"] + 1, j["ecc"], j["slide"], ", ".join(flag) or "ok"))
     L.append("RESULT: %s   (max ecc = %.2f; <= 0.33 = middle third)" %
@@ -736,6 +860,7 @@ def _gh_main(g):
             dot(("ok %.2f" if j["ok"] else "X %.2f") % j["ecc"], j["pt"])
     o["labels"] = dots
 
+    o["joint_draw"] = [(to3(j["pt"]), j["ok"]) for j in res["joints"] if j["pt"] is not None]
     o["out"] = report(res) + report_bounds(rmin, rmax, binfo)
     if binfo.get("error"):
         o["out"] += "\n  min/max not computed: " + binfo["error"]
@@ -743,19 +868,73 @@ def _gh_main(g):
     return o
 
 
-if _IN_RHINO and "ghenv" in globals():
-    try:
-        _o = _gh_main(globals())
-        W, H, thrust, load_line = _o["W"], _o["H"], _o["thrust"], _o["load_line"]
-        poles, labels = _o["poles"], _o["labels"]
-        try:
-            from ghpythonlib import treehelpers as _th
-            rays = _th.list_to_tree(_o["rays"])
-        except Exception:
-            rays = [ln for branch in _o["rays"] for ln in branch]
-        print(_o["out"])
-        ghenv.Component.Message = ("OK" if _o["ok"] else "FAIL") + "  H=%.2fk" % _o["H"][0]
-    except Exception as e:
-        ghenv.Component.AddRuntimeMessage(
-            __import__("Grasshopper").Kernel.GH_RuntimeMessageLevel.Error, str(e))
-        print("ERROR:", e)
+# Preview colours (R, G, B) - edit freely
+COLORS = {
+    "selected": (0, 150, 70),      # green : given-H / auto thrust line
+    "min": (30, 100, 210),         # blue  : minimum-thrust line
+    "max": (210, 30, 45),          # red   : maximum-thrust line
+    "load": (40, 40, 40),          # load line
+    "joint_ok": (0, 150, 70),      # joint crossing inside the contact
+    "joint_bad": (255, 140, 0),    # joint crossing outside / sliding
+}
+_KEYS = ("selected", "min", "max")
+
+try:
+    import System.Drawing as _sd
+    import Grasshopper as _gh
+
+    def _col(key):
+        return _sd.Color.FromArgb(*COLORS[key])
+
+    class GSThrustLine(_gh.Kernel.GH_ScriptInstance):
+        """SDK-mode script: computes in RunScript, draws coloured previews."""
+
+        def RunScript(self, crvs, rho, depth, H, supports, ecc_lim, mu):
+            self._o = None
+            o = _gh_main(dict(crvs=crvs, rho=rho, depth=depth, H=H, supports=supports,
+                              ecc_lim=ecc_lim, mu=mu))
+            self._o = o
+            print(o["out"])
+            try:
+                ghenv.Component.Message = ("OK" if o["ok"] else "FAIL") + "  H=%.2fk" % o["H"][0]
+            except Exception:
+                pass
+            try:
+                from ghpythonlib import treehelpers as _th
+                rays = _th.list_to_tree(o["rays"])
+            except Exception:
+                rays = [ln for branch in o["rays"] for ln in branch]
+            return o["W"], o["H"], o["thrust"], o["load_line"], o["poles"], rays, o["labels"]
+
+        @property
+        def ClippingBox(self):
+            bb = rg.BoundingBox.Empty
+            o = getattr(self, "_o", None)
+            if o:
+                geo = [c for c in o["thrust"] if c is not None] + [o["load_line"]]
+                for c in geo:
+                    bb = rg.BoundingBox.Union(bb, c.GetBoundingBox(True))
+                for p in o["poles"]:
+                    if p is not None:
+                        bb = rg.BoundingBox.Union(bb, rg.BoundingBox(p, p))
+            return bb
+
+        def DrawViewportWires(self, args):
+            o = getattr(self, "_o", None)
+            if not o:
+                return
+            d = args.Display
+            d.DrawCurve(o["load_line"], _col("load"), 3)
+            for key, crv, pole, rays in zip(_KEYS, o["thrust"], o["poles"], o["rays"]):
+                if crv is None:
+                    continue
+                c = _col(key)
+                for ln in rays:
+                    d.DrawLine(ln, c, 1)
+                d.DrawCurve(crv, c, 4 if key == "selected" else 3)
+                d.DrawPoint(pole, Rhino.Display.PointStyle.RoundSimple, 5, c)
+            for pt, ok in o["joint_draw"]:
+                d.DrawPoint(pt, Rhino.Display.PointStyle.RoundSimple, 4,
+                            _col("joint_ok" if ok else "joint_bad"))
+except ImportError:
+    pass                                                   # outside Rhino: core only
